@@ -407,11 +407,6 @@ const DiscoverPage: React.FC = () => {
                       }}
                     />
                   )}
-                  {char.isOfficial && (
-                    <span className="absolute top-2 right-2 z-10 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
-                      官方
-                    </span>
-                  )}
                   {!showImage && (
                     <div className="absolute inset-0 flex flex-col items-center justify-center px-3">
                       <div className="font-display text-2xl text-white font-semibold text-center char-gradient-text">
