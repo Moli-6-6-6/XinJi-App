@@ -1,0 +1,48 @@
+# 依赖
+node_modules
+.pnp
+.pnp.js
+
+# 构建产物
+dist
+dist-ssr
+*.local
+
+# Capacitor / Android 签名密钥（绝对不能提交！）
+*.jks
+*.keystore
+keystore.properties
+signing.properties
+android/app/release.keystore
+
+# Android 构建缓存
+android/.gradle
+android/build
+android/app/build
+android/local.properties
+android/captures
+android/.cxx
+*.apk
+*.aab
+
+# 日志
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# 编辑器 / 系统
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Wrangler / 本地数据
+.wrangler
+.data

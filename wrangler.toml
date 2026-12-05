@@ -1,0 +1,11 @@
+name = "xinji"
+pages_build_output_dir = "dist"
+compatibility_date = "2025-06-01"
+
+[vars]
+DAILY_LIMIT = "500"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "xinji-db"
+database_id = "61f6a67f-a538-40cb-8e01-b63c46e66ab1"

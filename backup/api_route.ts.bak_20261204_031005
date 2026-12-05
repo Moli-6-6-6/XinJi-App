@@ -1,0 +1,3385 @@
+// 心迹共鸣：服务端唯一入口
+// 路由：/api/auth/*、/api/invites/*、/api/chat、/api/health
+// 说明：模型 Key 只存在 Cloudflare 环境变量里，前端永远拿不到。
+
+const COOKIE = 'xj_session';
+const PBKDF2_ITER = 10000;
+const SESSION_MS = 30 * 24 * 60 * 60 * 1000;
+
+const json = (data: unknown, status = 200, headers: Record<string, string> = {}) =>
+  new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      ...headers,
+    },
+  });
+
+const fail = (message: string, status = 400) => json({ message }, status);
+
+const hex = (buf: ArrayBuffer) =>
+  Array.from(new Uint8Array(buf))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+
+const sha256 = async (text: string) =>
+  hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
+
+function randomHex(bytes = 16): string {
+  const arr = new Uint8Array(bytes);
+  crypto.getRandomValues(arr);
+  return Array.from(arr)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+// 按北京时间算日期：2026-11-24
+function dayKey(offsetDays = 0): string {
+  const t = Date.now() + 8 * 3600 * 1000 - offsetDays * 86400000;
+  return new Date(t).toISOString().slice(0, 10);
+}
+
+// 计费口径（与前台一致）
+const COINS_PER_YUAN = 100;
+const COINS_BASIC = 2;
+const COINS_SUPER = 3;
+// 成本口径：DeepSeek 官方 API，30 条上下文窗口，约 4000 输入 + 170 输出 tokens
+const COST_BASIC = 0.009;
+const COST_SUPER = 0.009;
+
+// 充值档位（单位：分）→ 首充额外赠送币；基础到账仍为 1 元 = 100 币
+const FIRST_RECHARGE_BONUS: Record<string, number> = {
+  '1000': 200,
+  '3000': 450,
+  '6800': 1360,
+  '12800': 3200,
+};
+
+// 是否存在「其他已付款订单」：没有才算首次充值，被驳回/待确认不算
+async function isFirstRecharge(env: any, userId: string, excludeOrderId: string): Promise<boolean> {
+  const n: any = await env.DB.prepare(
+    "SELECT COUNT(1) AS n FROM orders WHERE user_id = ?1 AND status = 'paid' AND id != ?2",
+  )
+    .bind(userId, excludeOrderId)
+    .first();
+  return Number(n?.n || 0) === 0;
+}
+
+async function hashPassword(password: string, salt: string): Promise<string> {
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits'],
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: new TextEncoder().encode(salt), iterations: PBKDF2_ITER, hash: 'SHA-256' },
+    key,
+    256,
+  );
+  return hex(bits);
+}
+
+function cookieValue(request: Request, name: string): string | null {
+  const raw = request.headers.get('Cookie') || '';
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx < 0) continue;
+    if (part.slice(0, idx).trim() === name) return part.slice(idx + 1).trim();
+  }
+  return null;
+}
+
+const sessionCookie = (token: string, maxAge: number) =>
+  `${COOKIE}=${token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${maxAge}`;
+
+// 记一次活跃：每 5 分钟最多写一次，避免刷库
+const TOUCH_MS = 5 * 60 * 1000;
+
+async function touchUser(env: any, user: any) {
+  const now = Date.now();
+  if (now - Number(user.last_seen_at || 0) < TOUCH_MS) return;
+  const day = dayKey();
+  await env.DB.prepare('UPDATE users SET last_seen_at = ?1 WHERE id = ?2').bind(now, user.id).run();
+  await env.DB.prepare('INSERT OR IGNORE INTO user_daily (user_id, day) VALUES (?1, ?2)')
+    .bind(user.id, day)
+    .run();
+}
+
+async function getSessionUser(env: any, request: Request, allowBanned = false) {
+  const token = cookieValue(request, COOKIE);
+  if (!token) return null;
+  const row: any = await env.DB.prepare(
+    'SELECT s.token_hash, s.expires_at, u.id, u.short_id, u.nickname, u.role, u.coins, u.last_seen_at, u.status, u.avatar_url, u.signature FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?1',
+  )
+    .bind(await sha256(token))
+    .first();
+  if (!row) return null;
+  if (Number(row.expires_at) < Date.now()) {
+    await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?1').bind(row.token_hash).run();
+    return null;
+  }
+  try {
+    await touchUser(env, row);
+  } catch {
+    /* 活跃统计失败不影响主流程 */
+  }
+  // 被封禁的账号：所有需要登录的接口一律按未登录处理
+  if (row.status === 'banned' && !allowBanned) return null;
+  return row;
+}
+
+const toUser = (row: any) => ({
+  id: row.id,
+  shortId: row.short_id,
+  nickname: row.nickname,
+  role: row.role,
+  coins: Number(row.coins || 0),
+  avatarUrl: row.avatar_url || undefined,
+  signature: row.signature || undefined,
+});
+
+async function createSession(env: any, userId: string): Promise<string> {
+  const token = randomHex(32);
+  await env.DB.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?1,?2,?3)')
+    .bind(await sha256(token), userId, Date.now() + SESSION_MS)
+    .run();
+  return token;
+}
+
+// ---------- 注册 ----------
+async function handleRegister(request: Request, env: any) {
+  const body: any = await request.json().catch(() => ({}));
+  const code = String(body.code || '').trim();
+  const nickname = String(body.nickname || '').trim();
+  const password = String(body.password || '');
+
+  if (!code) return fail('请输入邀请码');
+  if (!nickname) return fail('请输入昵称');
+  if (password.length < 6) return fail('密码至少 6 位');
+
+  const invite: any = await env.DB.prepare('SELECT status FROM invite_codes WHERE code = ?1')
+    .bind(code)
+    .first();
+  if (!invite) return fail('邀请码不存在，请向管理员获取', 404);
+  if (invite.status !== 'unused') return fail('该邀请码已被使用', 409);
+
+  const dup: any = await env.DB.prepare('SELECT id FROM users WHERE nickname = ?1')
+    .bind(nickname)
+    .first();
+  if (dup) return fail('昵称已被使用，请换一个', 409);
+
+  const claim: any = await env.DB.prepare(
+    "UPDATE invite_codes SET status='used', used_at=?1 WHERE code=?2 AND status='unused'",
+  )
+    .bind(new Date().toISOString(), code)
+    .run();
+  if (!claim?.meta?.changes) return fail('该邀请码已被使用', 409);
+
+  const id = 'u_' + randomHex(6);
+  const salt = randomHex(16);
+  const hash = await hashPassword(password, salt);
+  const shortId = String(Math.floor(100000 + Math.random() * 900000));
+
+  await env.DB.prepare(
+    'INSERT INTO users (id, short_id, nickname, password_hash, salt, role, coins, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)',
+  )
+    .bind(id, shortId, nickname, hash, salt, 'user', 50, new Date().toISOString())
+    .run();
+  // 注册赠送 50 币，写进收支明细，别让用户觉得余额来路不明
+  await logCoins(env, id, 50, 50, 'gift', '新用户注册赠送');
+  await env.DB.prepare('UPDATE invite_codes SET used_by=?1 WHERE code=?2').bind(id, code).run();
+  await notifyAdmin(env, '新用户注册', `昵称：${nickname}\n短ID：${shortId}`, 3);
+
+  const token = await createSession(env, id);
+  return json({ user: { id, shortId, nickname, role: 'user', coins: 50 } }, 200, {
+    'Set-Cookie': sessionCookie(token, SESSION_MS / 1000),
+  });
+}
+
+// ---------- 登录 ----------
+async function handleLogin(request: Request, env: any) {
+  const body: any = await request.json().catch(() => ({}));
+  const nickname = String(body.nickname || '').trim();
+  const password = String(body.password || '');
+  if (!nickname || !password) return fail('请输入昵称和密码');
+
+  const row: any = await env.DB.prepare('SELECT * FROM users WHERE nickname = ?1')
+    .bind(nickname)
+    .first();
+  if (!row) return fail('账号或密码错误', 401);
+  if (row.status === 'banned') return fail('账号已被封禁，如有疑问请联系管理员', 403);
+
+  const hash = await hashPassword(password, row.salt);
+  if (hash !== row.password_hash) return fail('账号或密码错误', 401);
+
+  const token = await createSession(env, row.id);
+  return json({ user: toUser(row) }, 200, {
+    'Set-Cookie': sessionCookie(token, SESSION_MS / 1000),
+  });
+}
+
+// ---------- 退出 ----------
+async function handleLogout(request: Request, env: any) {
+  const token = cookieValue(request, COOKIE);
+  if (token) {
+    await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?1')
+      .bind(await sha256(token))
+      .run();
+  }
+  return json({ ok: true }, 200, {
+    'Set-Cookie': `${COOKIE}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0`,
+  });
+}
+
+// ---------- 邀请码 ----------
+async function inviteItems(env: any) {
+  const res: any = await env.DB.prepare(
+    'SELECT code, status, created_at, used_at, used_by FROM invite_codes ORDER BY created_at DESC',
+  ).all();
+  return (res.results || []).map((r: any) => ({
+    code: r.code,
+    status: r.status,
+    createdAt: r.created_at,
+    usedAt: r.used_at,
+    usedBy: r.used_by,
+  }));
+}
+
+async function generateInvite(env: any) {
+  let code = '';
+  for (let i = 0; i < 30; i += 1) {
+    const candidate = String(Math.floor(100000 + Math.random() * 900000));
+    const dup: any = await env.DB.prepare('SELECT code FROM invite_codes WHERE code = ?1')
+      .bind(candidate)
+      .first();
+    if (!dup) {
+      code = candidate;
+      break;
+    }
+  }
+  if (!code) return fail('生成失败，请重试', 500);
+
+  await env.DB.prepare('INSERT INTO invite_codes (code, status, created_at) VALUES (?1,?2,?3)')
+    .bind(code, 'unused', new Date().toISOString())
+    .run();
+
+  return json({ code, items: await inviteItems(env) });
+}
+
+// ---------- 对话代理（Key 只在服务端）----------
+async function handleChat(request: Request, env: any, ctx?: any) {
+  const user = await getSessionUser(env, request);
+  if (!user) return fail('请先登录', 401);
+  if (user.status === 'banned') return fail('账号已被封禁，如有疑问请联系管理员', 403);
+
+  const body: any = await request.json().catch(() => ({}));
+  const messages = body?.messages;
+  if (!Array.isArray(messages) || messages.length === 0) return fail('缺少 messages');
+
+  const characterId = String(body?.characterId || '').trim();
+
+  const mode = (body?.mode === 'super' || body?.mode === 'thinking') ? 'super' : 'basic';
+  const day = dayKey();
+  const limit = Number(env.DAILY_LIMIT || 30);
+
+  const used: any = await env.DB.prepare('SELECT count FROM usage_daily WHERE user_id=?1 AND day=?2')
+    .bind(user.id, day)
+    .first();
+  if (used && Number(used.count) >= limit) {
+    return fail(`今日对话额度已用完（${limit} 条/天），明天再来`, 429);
+  }
+
+  const dbCfg: any = await env.DB.prepare(
+    'SELECT base_url, api_key, model FROM model_providers WHERE mode = ?1 AND is_active = 1 LIMIT 1',
+  ).bind(mode).first();
+  const base = String(dbCfg?.base_url || env.CHAT_BASE_URL || '').replace(/\/+$/, '');
+  const key = dbCfg?.api_key || env.CHAT_API_KEY;
+  const model = dbCfg?.model || (mode === 'super' ? env.CHAT_MODEL_SUPER : env.CHAT_MODEL_BASIC);
+  if (!base || !key || !model) return fail('服务端模型未配置，请联系管理员', 500);
+
+  // 余额校验：以服务端 users.coins 为准
+  const cost = mode === 'super' ? COINS_SUPER : COINS_BASIC;
+  const balRow: any = await env.DB.prepare('SELECT coins FROM users WHERE id = ?1').bind(user.id).first();
+  const balance = Number(balRow?.coins || 0);
+  if (balance < cost) {
+    return fail(`共鸣币不足（本次需要 ${cost} 币，当前 ${balance} 币），请先充值`, 402);
+  }
+
+  // 读取已生成的「前情提要」：有摘要时只带最近 10 条对话，避免上下文过长
+  let summaryContent = '';
+  if (characterId) {
+    const summaryRow: any = await env.DB.prepare(
+      "SELECT content FROM chat_messages WHERE chat_id = ?1 AND role = 'system' AND content LIKE '【前情提要】%' ORDER BY created_at DESC LIMIT 1",
+    )
+      .bind(chatIdOf(user.id, characterId))
+      .first()
+      .catch(() => null);
+    summaryContent = String(summaryRow?.content || '');
+  }
+
+  // 保留 system 提示词 + 前情提要 + 最近对话，避免上下文过长
+  const systemMessages = messages.filter((m: any) => m && m.role === 'system').slice(0, 2);
+  const dialogMessages = messages
+    .filter((m: any) => m && m.role !== 'system')
+    .slice(summaryContent ? -10 : -30);
+  const trimmed = [
+    ...systemMessages,
+    ...(summaryContent ? [{ role: 'system', content: summaryContent }] : []),
+    ...dialogMessages,
+  ];
+
+  const upstream = await fetch(base + '/chat/completions', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model,
+      messages: trimmed,
+      stream: true,
+      // DeepSeek 官方模型默认开启思考模式。超级模式用的 deepseek-v4-pro 关闭思考，
+      // 避免思考 token 拉高成本、延迟首字；普通模式用的 deepseek-flash 保持默认思考。
+      // 用模型名包含判断，将来换成其它厂商的模型不会误发这个字段。
+      ...(String(model).toLowerCase().includes('v4-pro') ? { thinking: { type: 'disabled' } } : {}),
+      temperature: Math.min(Math.max(Number(body?.temperature) || 0.7, 0), 1.2),
+      max_tokens: Math.min(Number(body?.max_tokens) || 600, 1200),
+      frequency_penalty: 0.5,
+      presence_penalty: 0.5,
+    }),
+  });
+
+  if (upstream.ok && !upstream.body) {
+    return fail('上游未返回数据流', 502);
+  }
+
+  if (upstream.ok) {
+    const coins = mode === 'super' ? COINS_SUPER : COINS_BASIC;
+    try {
+      await env.DB.prepare('UPDATE users SET coins = coins - ?1 WHERE id = ?2').bind(cost, user.id).run();
+      const charName = String(body?.characterName || '').slice(0, 40);
+      await logCoins(
+        env,
+        user.id,
+        -cost,
+        balance - cost,
+        'chat',
+        `${mode === 'super' ? '超级模式' : '普通模式'}对话${charName ? ` · ${charName}` : ''}`,
+      );
+    } catch {
+      /* 扣费失败不影响本次回复 */
+    }
+    try {
+      await env.DB.prepare(
+        `INSERT INTO usage_daily (user_id, day, count, basic_count, super_count, coins)
+         VALUES (?1,?2,1,?3,?4,?5)
+         ON CONFLICT(user_id, day) DO UPDATE SET
+           count = count + 1,
+           basic_count = basic_count + excluded.basic_count,
+           super_count = super_count + excluded.super_count,
+           coins = coins + excluded.coins`,
+      )
+        .bind(user.id, day, mode === 'basic' ? 1 : 0, mode === 'super' ? 1 : 0, coins)
+        .run();
+    } catch {
+      /* 统计表异常不能影响用户拿到回复 */
+    }
+  }
+
+  if (!upstream.ok) {
+    const text = await upstream.text();
+    const status = upstream.status === 402 ? 402 : upstream.status === 429 ? 429 : 502;
+    const message =
+      upstream.status === 402
+        ? '平台服务升级中'
+        : '当前使用人数过多，请稍后重试';
+    console.warn('[chat upstream error]', upstream.status, String(text).slice(0, 200));
+    if (upstream.status === 402) {
+      await notifyAdmin(env, 'API 余额不足', '上游返回 402，聊豆余额可能已用完，请尽快充值。', 5);
+    }
+    return json({ ok: false, message }, status);
+  }
+
+  const reader = upstream.body!.getReader();
+  const stream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          controller.close();
+          reader.releaseLock();
+          return;
+        }
+        controller.enqueue(value);
+      } catch (error) {
+        controller.error(error);
+        reader.releaseLock();
+      }
+    },
+    async cancel(reason) {
+      await reader.cancel(reason);
+      reader.releaseLock();
+    },
+  });
+
+  const response = new Response(stream, {
+    status: 200,
+    headers: {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-store',
+      'X-Coins-Balance': String(balance - cost),
+    },
+  });
+
+  // 异步记忆压缩：响应返回之后再执行，不阻塞用户拿到回复
+  if (characterId) {
+    const task = maybeCompressChatMemory(env, user.id, characterId).catch((e: any) =>
+      console.warn('[memory compress]', e),
+    );
+    if (ctx?.waitUntil) ctx.waitUntil(task);
+    else void task;
+  }
+
+  return response;
+}
+
+// ---------- 智能记忆压缩（Memory Summarization）----------
+// 对话超过 30 条时，把最早的 20 条压缩成一段 200 字以内的前情提要：
+// 调用便宜的 flash 模型总结 → 删除旧对话 → 写入一条 system 摘要消息。
+async function maybeCompressChatMemory(env: any, userId: string, characterId: string): Promise<void> {
+  const chatId = chatIdOf(userId, characterId);
+
+  // 1. 查询该用户与当前角色的有效对话条数（system 摘要不计入）
+  const cnt: any = await env.DB.prepare(
+    "SELECT COUNT(1) AS n FROM chat_messages WHERE chat_id = ?1 AND role != 'system'",
+  )
+    .bind(chatId)
+    .first();
+  if (Number(cnt?.n || 0) <= 30) return;
+
+  // 2. 提取最前面的 20 条旧对话
+  const oldRes: any = await env.DB.prepare(
+    "SELECT id, role, content FROM chat_messages WHERE chat_id = ?1 AND role != 'system' ORDER BY created_at ASC, rowid ASC LIMIT 20",
+  )
+    .bind(chatId)
+    .all();
+  const oldRows: any[] = oldRes.results || [];
+  if (oldRows.length < 20) return;
+
+  // 3. 复用 basic 模式的模型配置（项目里即 deepseek-flash）
+  const cfg: any = await env.DB.prepare(
+    "SELECT base_url, api_key, model FROM model_providers WHERE mode = 'basic' AND is_active = 1 LIMIT 1",
+  ).first();
+  const base = String(cfg?.base_url || env.CHAT_BASE_URL || '').replace(/\/+$/, '');
+  const key = cfg?.api_key || env.CHAT_API_KEY;
+  const model = cfg?.model || env.CHAT_MODEL_BASIC || 'deepseek-flash';
+  if (!base || !key) return;
+
+  const historyText = oldRows
+    .map((r: any) => `${r.role === 'assistant' ? '角色' : '用户'}：${String(r.content || '').slice(0, 500)}`)
+    .join('\n');
+
+  // 4. 调用便宜模型生成前情提要
+  const upstream = await fetch(base + '/chat/completions', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model,
+      messages: [
+        { role: 'system', content: '你是对话记忆整理助手，只输出摘要正文，不要多余解释。' },
+        {
+          role: 'user',
+          content: `请把以下历史聊天记录浓缩成一段200字以内的前情提要，保留关键剧情、情感进度和人物状态。\n\n${historyText}`,
+        },
+      ],
+      stream: false,
+      ...(String(model).toLowerCase().includes('flash') ? { thinking: { type: 'disabled' } } : {}),
+      temperature: 0.3,
+      max_tokens: 500,
+    }),
+  });
+  if (!upstream.ok) {
+    console.warn('[memory compress] upstream error', upstream.status);
+    return;
+  }
+  const data: any = await upstream.json().catch(() => null);
+  const summary = String(data?.choices?.[0]?.message?.content || '').trim().slice(0, 400);
+  if (!summary) return;
+
+  // 5. 删除旧对话并插入系统摘要（同一批次事务）
+  const stmts: any[] = oldRows.map((r: any) =>
+    env.DB.prepare('DELETE FROM chat_messages WHERE id = ?1').bind(r.id),
+  );
+  stmts.push(
+    env.DB.prepare(
+      'INSERT INTO chat_messages (id, chat_id, role, content, created_at) VALUES (?1,?2,?3,?4,?5)',
+    ).bind(
+      'mem_' + randomHex(8),
+      chatId,
+      'system',
+      '【前情提要】: ' + summary,
+      new Date().toISOString(),
+    ),
+  );
+  await env.DB.batch(stmts);
+}
+
+// ---------- 模型配置（管理员）----------
+const maskApiKey = (k: string): string => {
+  if (!k) return '';
+  if (k.length <= 8) return '****';
+  return `${k.slice(0, 4)}****${k.slice(-4)}`;
+};
+
+async function handleModelProviders(env: any) {
+  const { results } = await env.DB.prepare(
+    'SELECT id, name, mode, base_url, api_key, model, is_active, created_at, updated_at FROM model_providers ORDER BY mode, created_at DESC',
+  ).all();
+  const items = (results || []).map((r: any) => ({
+    id: r.id,
+    name: r.name,
+    mode: r.mode,
+    baseUrl: r.base_url,
+    hasKey: Boolean(r.api_key),
+    apiKeyMasked: maskApiKey(r.api_key),
+    model: r.model,
+    isActive: r.is_active === 1,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  }));
+  return json({ items });
+}
+
+async function handleModelProviderCreate(request: Request, env: any) {
+  const b: any = await request.json().catch(() => ({}));
+  const name = String(b?.name || '').trim();
+  const mode = b?.mode === 'basic' ? 'basic' : 'super';
+  const baseUrl = String(b?.baseUrl || '').trim().replace(/\/+$/, '');
+  const apiKey = String(b?.apiKey || '').trim();
+  const model = String(b?.model || '').trim();
+  if (!name || !baseUrl || !apiKey || !model) return fail('名称、地址、Key、模型名都不能为空', 400);
+  const id = 'mp_' + randomHex(8);
+  await env.DB.prepare(
+    'INSERT INTO model_providers (id, name, mode, base_url, api_key, model, is_active) VALUES (?1,?2,?3,?4,?5,?6,0)',
+  ).bind(id, name, mode, baseUrl, apiKey, model).run();
+  return json({ ok: true, id });
+}
+
+async function handleModelProviderUpdate(request: Request, env: any, id: string) {
+  const b: any = await request.json().catch(() => ({}));
+  const cur: any = await env.DB.prepare('SELECT * FROM model_providers WHERE id = ?1').bind(id).first();
+  if (!cur) return fail('配置不存在', 404);
+  const name = String(b?.name ?? cur.name).trim();
+  const baseUrl = String(b?.baseUrl ?? cur.base_url).trim().replace(/\/+$/, '');
+  const apiKey = b?.apiKey ? String(b.apiKey).trim() : cur.api_key;
+  const model = String(b?.model ?? cur.model).trim();
+  if (!name || !baseUrl || !model) return fail('名称、地址、模型名不能为空', 400);
+  await env.DB.prepare(
+    "UPDATE model_providers SET name = ?1, base_url = ?2, api_key = ?3, model = ?4, updated_at = datetime('now') WHERE id = ?5",
+  ).bind(name, baseUrl, apiKey, model, id).run();
+  return json({ ok: true });
+}
+
+async function handleModelProviderDelete(env: any, id: string) {
+  await env.DB.prepare('DELETE FROM model_providers WHERE id = ?1').bind(id).run();
+  return json({ ok: true });
+}
+
+async function handleModelProviderActivate(env: any, id: string) {
+  const cur: any = await env.DB.prepare('SELECT * FROM model_providers WHERE id = ?1').bind(id).first();
+  if (!cur) return fail('配置不存在', 404);
+  await env.DB.prepare('UPDATE model_providers SET is_active = 0 WHERE mode = ?1').bind(cur.mode).run();
+  await env.DB.prepare('UPDATE model_providers SET is_active = 1 WHERE id = ?1').bind(id).run();
+  return json({ ok: true });
+}
+
+async function handleModelProviderTest(request: Request, env: any, id: string) {
+  const cur: any = await env.DB.prepare('SELECT * FROM model_providers WHERE id = ?1').bind(id).first();
+  if (!cur) return fail('配置不存在', 404);
+  try {
+    const r = await fetch(String(cur.base_url).replace(/\/+$/, '') + '/chat/completions', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${cur.api_key}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: cur.model, messages: [{ role: 'user', content: '你好' }], max_tokens: 8 }),
+    });
+    const t = await r.text();
+    return json({ ok: r.ok, status: r.status, snippet: t.slice(0, 200) });
+  } catch (e) {
+    return json({ ok: false, status: 0, snippet: e instanceof Error ? e.message : '请求失败' });
+  }
+}
+
+async function handleModelProviderImport(request: Request, env: any) {
+  const b: any = await request.json().catch(() => ({}));
+  const items = Array.isArray(b?.items) ? b.items : [];
+  let imported = 0;
+  for (const it of items) {
+    const name = String(it?.name || '').trim();
+    const mode = it?.mode === 'basic' ? 'basic' : 'super';
+    const baseUrl = String(it?.baseUrl || '').trim().replace(/\/+$/, '');
+    const apiKey = String(it?.apiKey || '').trim();
+    const model = String(it?.model || '').trim();
+    if (!name || !baseUrl || !apiKey || !model) continue;
+    const id = 'mp_' + randomHex(8);
+    await env.DB.prepare(
+      'INSERT INTO model_providers (id, name, mode, base_url, api_key, model, is_active) VALUES (?1,?2,?3,?4,?5,?6,0)',
+    ).bind(id, name, mode, baseUrl, apiKey, model).run();
+    imported++;
+  }
+  for (const mode of ['basic', 'super']) {
+    const anyActive: any = await env.DB.prepare(
+      'SELECT id FROM model_providers WHERE mode = ?1 AND is_active = 1 LIMIT 1',
+    ).bind(mode).first();
+    if (!anyActive) {
+      const first: any = await env.DB.prepare(
+        'SELECT id FROM model_providers WHERE mode = ?1 ORDER BY created_at ASC LIMIT 1',
+      ).bind(mode).first();
+      if (first) {
+        await env.DB.prepare('UPDATE model_providers SET is_active = 1 WHERE id = ?1').bind(first.id).run();
+      }
+    }
+  }
+  return json({ imported });
+}
+
+// ---------- 角色 ----------
+const rowToCharacter = (r: any) => ({
+  id: r.id,
+  name: r.name,
+  gender: r.gender || 'male',
+  title: r.title || undefined,
+  summary: r.summary || '',
+  personality: r.personality || undefined,
+  appearance: r.appearance || undefined,
+  background: r.background || undefined,
+  opening: r.opening || undefined,
+  tags: r.tags ? JSON.parse(r.tags) : [],
+  cardTags: r.card_tags || '',
+  portraitUrl: r.portrait_url || undefined,
+  imageUrl: r.image_url || undefined,
+  avatarUrl: r.image_url || undefined,
+  gradientFrom: r.gradient_from || 'hsl(350, 50%, 50%)',
+  gradientTo: r.gradient_to || 'hsl(350, 70%, 25%)',
+  visibility: r.visibility || 'public',
+  status: r.status || 'active',
+  views: Number(r.views || 0),
+  likes: Number(r.likes || 0),
+  followersCount: Number(r.followers_count || 0),
+  authorId: r.author_id,
+  authorName: r.author_name || undefined,
+  showSummary: Boolean(r.show_summary),
+  showPersonality: Boolean(r.show_personality),
+  showAppearance: Boolean(r.show_appearance),
+  showBackground: Boolean(r.show_background),
+  createdAt: r.created_at,
+  updatedAt: r.updated_at,
+});
+
+function characterColumns(body: any, user: any, id: string, now: string) {
+  return {
+    id,
+    authorId: String(body.authorId || user.id),
+    authorName: String(body.authorName || user.nickname || ''),
+    name: String(body.name || '').trim(),
+    gender: body.gender === 'female' ? 'female' : 'male',
+    title: body.title ? String(body.title) : null,
+    summary: body.summary ? String(body.summary) : null,
+    personality: body.personality ? String(body.personality) : null,
+    appearance: body.appearance ? String(body.appearance) : null,
+    background: body.background ? String(body.background) : null,
+    opening: body.opening ? String(body.opening) : null,
+    tags: JSON.stringify(Array.isArray(body.tags) ? body.tags : []),
+    cardTags: body.cardTags ? String(body.cardTags) : null,
+    portraitUrl: body.portraitUrl ? String(body.portraitUrl) : null,
+    imageUrl: body.imageUrl ? String(body.imageUrl) : (body.portraitUrl ? String(body.portraitUrl) : null),
+    gradientFrom: body.gradientFrom ? String(body.gradientFrom) : 'hsl(350, 50%, 50%)',
+    gradientTo: body.gradientTo ? String(body.gradientTo) : 'hsl(350, 70%, 25%)',
+    visibility: body.visibility === 'draft' ? 'draft' : 'public',
+    status: body.status === 'inactive' ? 'inactive' : 'active',
+    views: Number(body.views || 0),
+    likes: Number(body.likes || 0),
+    followersCount: Number(body.followersCount || 0),
+    showSummary: body.showSummary === false ? 0 : 1,
+    showPersonality: body.showPersonality === false ? 0 : 1,
+    showAppearance: body.showAppearance === false ? 0 : 1,
+    showBackground: body.showBackground === false ? 0 : 1,
+    createdAt: String(body.createdAt || now),
+    updatedAt: now,
+  };
+}
+
+const columnsToCharacter = (c: any) => ({
+  id: c.id,
+  name: c.name,
+  gender: c.gender || 'male',
+  title: c.title || undefined,
+  summary: c.summary || '',
+  personality: c.personality || undefined,
+  appearance: c.appearance || undefined,
+  background: c.background || undefined,
+  opening: c.opening || undefined,
+  tags: c.tags ? JSON.parse(c.tags) : [],
+  cardTags: c.cardTags || '',
+  portraitUrl: c.portraitUrl || undefined,
+  imageUrl: c.imageUrl || undefined,
+  avatarUrl: c.imageUrl || undefined,
+  gradientFrom: c.gradientFrom,
+  gradientTo: c.gradientTo,
+  visibility: c.visibility,
+  status: c.status,
+  views: Number(c.views || 0),
+  likes: Number(c.likes || 0),
+  followersCount: Number(c.followersCount || 0),
+  authorId: c.authorId,
+  authorName: c.authorName || undefined,
+  showSummary: Boolean(c.showSummary),
+  showPersonality: Boolean(c.showPersonality),
+  showAppearance: Boolean(c.showAppearance),
+  showBackground: Boolean(c.showBackground),
+  createdAt: c.createdAt,
+  updatedAt: c.updatedAt,
+});
+
+async function insertCharacter(env: any, c: any) {
+  await env.DB.prepare(
+    `INSERT OR IGNORE INTO characters
+     (id, author_id, author_name, name, gender, title, summary, personality, appearance, background, opening, tags,
+      portrait_url, image_url, gradient_from, gradient_to, visibility, status, views, likes, followers_count,
+      show_summary, show_personality, show_appearance, show_background, created_at, updated_at, card_tags)
+     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28)`,
+  )
+    .bind(
+      c.id, c.authorId, c.authorName, c.name, c.gender, c.title, c.summary, c.personality, c.appearance, c.background,
+      c.opening, c.tags, c.portraitUrl, c.imageUrl, c.gradientFrom, c.gradientTo, c.visibility, c.status,
+      c.views, c.likes, c.followersCount, c.showSummary, c.showPersonality, c.showAppearance, c.showBackground,
+      c.createdAt, c.updatedAt, c.cardTags,
+    )
+    .run();
+}
+
+async function updateCharacterRow(env: any, c: any) {
+  await env.DB.prepare(
+    `UPDATE characters SET
+      name=?1, gender=?2, title=?3, summary=?4, personality=?5, appearance=?6, background=?7, opening=?8, tags=?9,
+      portrait_url=?10, image_url=?11, gradient_from=?12, gradient_to=?13, visibility=?14, status=?15,
+      views=?16, likes=?17, followers_count=?18, show_summary=?19, show_personality=?20, show_appearance=?21,
+      show_background=?22, updated_at=?23, card_tags=?24
+     WHERE id=?25`,
+  )
+    .bind(
+      c.name, c.gender, c.title, c.summary, c.personality, c.appearance, c.background, c.opening, c.tags,
+      c.portraitUrl, c.imageUrl, c.gradientFrom, c.gradientTo, c.visibility, c.status,
+      c.views, c.likes, c.followersCount, c.showSummary, c.showPersonality, c.showAppearance,
+      c.showBackground, c.updatedAt, c.cardTags, c.id,
+    )
+    .run();
+}
+
+async function handleCharacterList(env: any, user: any, url: URL) {
+  const scope = url.searchParams.get('scope') || 'public';
+  let sql = 'SELECT * FROM characters';
+  const args: any[] = [];
+  if (scope === 'all') {
+    if (!user || user.role !== 'admin') return fail('无权限', 403);
+  } else if (scope === 'mine') {
+    if (!user) return fail('请先登录', 401);
+    sql += ' WHERE author_id = ?1';
+    args.push(user.id);
+  } else {
+    sql += " WHERE visibility = 'public' AND status = 'active'";
+  }
+  sql += ' ORDER BY created_at DESC LIMIT 500';
+  const res: any = await env.DB.prepare(sql).bind(...args).all();
+  // 展示叠加：只影响前台显示，不改真实字段
+  const boostRes: any = await env.DB.prepare('SELECT * FROM character_boost')
+    .all()
+    .catch(() => ({ results: [] }));
+  const boostMap = new Map<string, any>();
+  for (const b of boostRes.results || []) boostMap.set(String(b.character_id), b);
+  const items = (res.results || []).map((row: any) => {
+    const c: any = rowToCharacter(row);
+    const b = boostMap.get(String(row.id));
+    if (b) {
+      c.views = Number(c.views || 0) + Number(b.views || 0);
+      c.likes = Number(c.likes || 0) + Number(b.likes || 0);
+      c.followersCount = Number(c.followersCount || 0) + Number(b.followers || 0);
+    }
+    return c;
+  });
+  // 匿名访问只返回公开字段，隐藏内部作者 ID
+  if (!user) items.forEach((c: any) => { delete c.authorId; });
+  return json({ items, total: items.length });
+}
+
+// 公开用户主页（他人视角）
+async function handleUserPublicProfile(env: any, idOrShortId: string, viewerId = '') {
+  const u: any = await env.DB.prepare(
+    'SELECT id, short_id, nickname, avatar_url, signature, role, status, created_at FROM users WHERE id = ?1 OR short_id = ?1',
+  )
+    .bind(idOrShortId)
+    .first();
+  if (!u || u.status === 'banned') return fail('用户不存在', 404);
+  const chars: any = await env.DB.prepare(
+    "SELECT * FROM characters WHERE author_id = ?1 AND visibility = 'public' AND status = 'active' ORDER BY created_at DESC LIMIT 200",
+  )
+    .bind(u.id)
+    .all();
+  const agg: any = await env.DB.prepare(
+    `SELECT COALESCE(SUM(c.likes), 0) AS likes,
+            COALESCE(SUM(c.followers_count), 0) AS followers,
+            COALESCE((SELECT SUM(b.likes) FROM character_boost b
+                      JOIN characters c2 ON c2.id = b.character_id
+                      WHERE c2.author_id = ?1), 0) AS boost_likes,
+            COALESCE((SELECT SUM(b.followers) FROM character_boost b
+                      JOIN characters c2 ON c2.id = b.character_id
+                      WHERE c2.author_id = ?1), 0) AS boost_followers
+     FROM characters c WHERE c.author_id = ?1`,
+  )
+    .bind(u.id)
+    .first();
+  // 展示叠加：只影响前台显示，不改真实字段（与发现页口径一致）
+  const boostRes: any = await env.DB.prepare(
+    'SELECT character_id, views, likes, followers FROM character_boost',
+  )
+    .all()
+    .catch(() => ({ results: [] }));
+  const boostMap = new Map<string, any>();
+  for (const b of boostRes.results || []) boostMap.set(String(b.character_id), b);
+  const items = (chars.results || []).map((row: any) => {
+    const c: any = rowToCharacter(row);
+    const b = boostMap.get(String(row.id));
+    if (b) {
+      c.views = Number(c.views || 0) + Number(b.views || 0);
+      c.likes = Number(c.likes || 0) + Number(b.likes || 0);
+      c.followersCount = Number(c.followersCount || 0) + Number(b.followers || 0);
+    }
+    delete c.authorId;
+    return c;
+  });
+  // 真实关注数据；表未就绪时静默回退，不影响主页
+  const followCountRow: any = await env.DB.prepare(
+    'SELECT COUNT(*) AS n FROM user_follows WHERE followee_id = ?1',
+  )
+    .bind(u.id)
+    .first()
+    .catch(() => ({}) as any);
+  let following = false;
+  if (viewerId) {
+    const followRow: any = await env.DB.prepare(
+      'SELECT 1 AS n FROM user_follows WHERE follower_id = ?1 AND followee_id = ?2',
+    )
+      .bind(viewerId, u.id)
+      .first()
+      .catch(() => null);
+    following = !!followRow;
+  }
+  return json({
+    user: {
+      id: u.id,
+      shortId: u.short_id,
+      nickname: u.nickname || '用户',
+      avatarUrl: u.avatar_url || undefined,
+      signature: u.signature || '',
+      role: u.role,
+    },
+    likes: Number(agg?.likes || 0) + Number(agg?.boost_likes || 0),
+    followers:
+      Number(agg?.followers || 0) +
+      Number(agg?.boost_followers || 0) +
+      Number(followCountRow?.n || 0),
+    characterCount: items.length,
+    followerCount: Number(followCountRow?.n || 0),
+    following,
+    items,
+  });
+}
+
+// 关注 / 取消关注某个创作者
+async function handleUserFollow(env: any, user: any, idOrShortId: string) {
+  const target: any = await env.DB.prepare(
+    'SELECT id FROM users WHERE id = ?1 OR short_id = ?1',
+  )
+    .bind(idOrShortId)
+    .first();
+  if (!target) return fail('用户不存在', 404);
+  if (String(target.id) === String(user.id)) return fail('不能关注自己');
+
+  const exists: any = await env.DB.prepare(
+    'SELECT 1 AS n FROM user_follows WHERE follower_id = ?1 AND followee_id = ?2',
+  )
+    .bind(user.id, target.id)
+    .first();
+
+  let following: boolean;
+  if (exists) {
+    await env.DB.prepare('DELETE FROM user_follows WHERE follower_id = ?1 AND followee_id = ?2')
+      .bind(user.id, target.id)
+      .run();
+    following = false;
+  } else {
+    await env.DB.prepare(
+      'INSERT OR IGNORE INTO user_follows (follower_id, followee_id, created_at) VALUES (?1,?2,?3)',
+    )
+      .bind(user.id, target.id, new Date().toISOString())
+      .run();
+    following = true;
+  }
+
+  const cnt: any = await env.DB.prepare(
+    'SELECT COUNT(*) AS n FROM user_follows WHERE followee_id = ?1',
+  )
+    .bind(target.id)
+    .first();
+  // 与主页同一口径：角色粉丝 + 虚拟加成 + 真实关注
+  const agg: any = await env.DB.prepare(
+    `SELECT COALESCE(SUM(c.followers_count), 0) AS followers,
+            COALESCE((SELECT SUM(b.followers) FROM character_boost b
+                      JOIN characters c2 ON c2.id = b.character_id
+                      WHERE c2.author_id = ?1), 0) AS boost_followers
+     FROM characters c WHERE c.author_id = ?1`,
+  )
+    .bind(target.id)
+    .first();
+  const total =
+    Number(agg?.followers || 0) + Number(agg?.boost_followers || 0) + Number(cnt?.n || 0);
+  return json({ following, followers: total });
+}
+
+async function handleCharacterSave(request: Request, env: any, user: any, id?: string) {
+  const body: any = await request.json().catch(() => ({}));
+  const now = new Date().toISOString();
+
+  if (!id) {
+    if (!user || user.role !== 'admin') return fail('无权限', 403);
+    if (!String(body.name || '').trim()) return fail('请输入角色名称');
+    const c = characterColumns(body, user, 'c_' + randomHex(8), now);
+    await insertCharacter(env, c);
+    return json({ character: columnsToCharacter(c) });
+  }
+
+  const existing: any = await env.DB.prepare('SELECT * FROM characters WHERE id = ?1').bind(id).first();
+  if (!existing) return fail('角色不存在', 404);
+  if (!user || (user.role !== 'admin' && String(existing.author_id) !== String(user.id))) {
+    return fail('无权限', 403);
+  }
+  const merged = {
+    ...rowToCharacter(existing),
+    ...body,
+    createdAt: existing.created_at,
+  };
+  // 重新上传立绘时让 image_url 也跟着换成新文件名，避免继续用旧 URL 命中 CDN 缓存
+  if (body.portraitUrl && body.portraitUrl !== existing.portrait_url && !body.imageUrl) {
+    merged.imageUrl = String(body.portraitUrl);
+  }
+  const c = characterColumns(merged, { id: existing.author_id, nickname: existing.author_name }, id, now);
+  c.authorId = existing.author_id;
+  await updateCharacterRow(env, c);
+  return json({ character: columnsToCharacter(c) });
+}
+
+async function handleCharacterDelete(env: any, user: any, id: string) {
+  const existing: any = await env.DB.prepare('SELECT author_id FROM characters WHERE id = ?1').bind(id).first();
+  if (!existing) return fail('角色不存在', 404);
+  if (!user || (user.role !== 'admin' && String(existing.author_id) !== String(user.id))) {
+    return fail('无权限', 403);
+  }
+  await env.DB.prepare('DELETE FROM characters WHERE id = ?1').bind(id).run();
+  return json({ ok: true });
+}
+
+// ---------- 图片：Backblaze B2 私有桶 ----------
+let b2Cache: {
+  token: string;
+  apiUrl: string;
+  downloadUrl: string;
+  bucketId: string;
+  accountId: string;
+  exp: number;
+} | null = null;
+
+async function b2Auth(env: any) {
+  if (b2Cache && b2Cache.exp > Date.now()) return b2Cache;
+  const keyId = env.B2_KEY_ID;
+  const appKey = env.B2_APP_KEY;
+  if (!keyId || !appKey) throw new Error('未配置 B2 密钥');
+
+  const res = await fetch('https://api.backblazeb2.com/b2api/v3/b2_authorize_account', {
+    headers: { Authorization: 'Basic ' + btoa(`${keyId}:${appKey}`) },
+  });
+  const data: any = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(`B2 授权失败：${data?.message || res.status}`);
+  }
+  const api = data.apiInfo?.storageApi || data;
+  b2Cache = {
+    token: data.authorizationToken,
+    apiUrl: api.apiUrl,
+    downloadUrl: api.downloadUrl,
+    // v2 放在 allowed 里，v3 直接放在 storageApi 上，两种都兼容
+    bucketId: api.allowed?.bucketId || api.bucketId || '',
+    accountId: data.accountId,
+    exp: Date.now() + 12 * 3600 * 1000,
+  };
+  return b2Cache;
+}
+
+// 兼容「主密钥」（没有绑定单桶）：按桶名查 bucketId
+async function resolveBucketId(env: any, auth: any): Promise<string> {
+  if (auth.bucketId) return auth.bucketId;
+  const errors: string[] = [];
+
+  try {
+    const res = await fetch(`${auth.apiUrl}/b2api/v3/b2_get_bucket_by_name`, {
+      method: 'POST',
+      headers: { Authorization: auth.token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bucketName: env.B2_BUCKET_NAME }),
+    });
+    const data: any = await res.json().catch(() => ({}));
+    if (res.ok && data.bucketId) return String(data.bucketId);
+    errors.push(`按名查询 ${res.status} ${String(data?.message || '').slice(0, 80)}`);
+  } catch {
+    errors.push('按名查询异常');
+  }
+
+  if (auth.accountId) {
+    try {
+      const res = await fetch(`${auth.apiUrl}/b2api/v3/b2_list_buckets`, {
+        method: 'POST',
+        headers: { Authorization: auth.token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accountId: auth.accountId }),
+      });
+      const data: any = await res.json().catch(() => ({}));
+      if (res.ok) {
+        const found = (data.buckets || []).find((b: any) => b.bucketName === env.B2_BUCKET_NAME);
+        if (found) return String(found.bucketId);
+        errors.push(`列表里没有 ${env.B2_BUCKET_NAME}`);
+      } else {
+        errors.push(`列表查询 ${res.status} ${String(data?.message || '').slice(0, 80)}`);
+      }
+    } catch {
+      errors.push('列表查询异常');
+    }
+  }
+
+  throw new Error(`找不到存储桶：${errors.join(' | ')}`);
+}
+
+async function handleUpload(request: Request, env: any) {
+  let form: FormData;
+  try {
+    form = await request.formData();
+  } catch {
+    return fail('上传内容解析失败');
+  }
+  const file = form.get('file');
+  if (!file || typeof file === 'string') return fail('没有收到图片');
+  const f = file as File;
+  if (f.size > 6 * 1024 * 1024) return fail('图片不能超过 6MB');
+  if (f.type && !f.type.startsWith('image/')) return fail('只支持图片文件');
+
+  let auth;
+  try {
+    auth = await b2Auth(env);
+  } catch (err) {
+    return fail(err instanceof Error ? err.message : 'B2 未配置', 500);
+  }
+
+  let bucketId = '';
+  try {
+    bucketId = await resolveBucketId(env, auth);
+  } catch (err) {
+    return fail(err instanceof Error ? err.message : '存储桶不可用', 500);
+  }
+
+  const upRes = await fetch(`${auth.apiUrl}/b2api/v3/b2_get_upload_url`, {
+    method: 'POST',
+    headers: { Authorization: auth.token, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ bucketId }),
+  });
+  const up: any = await upRes.json().catch(() => ({}));
+  if (!upRes.ok || !up.uploadUrl) {
+    return fail(`获取上传地址失败：${up?.message || upRes.status}`, 500);
+  }
+
+  const ext = f.type.includes('webp') ? 'webp' : f.type.includes('png') ? 'png' : 'jpg';
+  const key = `characters/${new Date().toISOString().slice(0, 7)}/${randomHex(8)}.${ext}`;
+  const buf = await f.arrayBuffer();
+
+  const put = await fetch(up.uploadUrl, {
+    method: 'POST',
+    headers: {
+      Authorization: up.authorizationToken,
+      'X-Bz-File-Name': key.split('/').map(encodeURIComponent).join('/'),
+      'Content-Type': f.type || 'image/jpeg',
+      'X-Bz-Content-Sha1': 'do_not_verify',
+      'Content-Length': String(buf.byteLength),
+    },
+    body: buf,
+  });
+  if (!put.ok) {
+    const t = await put.text().catch(() => '');
+    return fail(`上传失败：${t.slice(0, 200)}`, 500);
+  }
+
+  return json({ key, url: `/api/img/${key}` });
+}
+
+async function handleImage(env: any, key: string) {
+  let auth;
+  try {
+    auth = await b2Auth(env);
+  } catch {
+    return new Response('图片服务未配置', { status: 500 });
+  }
+  const name = key.split('/').map(encodeURIComponent).join('/');
+  const bucket = encodeURIComponent(String(env.B2_BUCKET_NAME || ''));
+  const res = await fetch(`${auth.downloadUrl}/file/${bucket}/${name}`, {
+    headers: { Authorization: auth.token },
+  });
+  if (!res.ok) {
+    return new Response('图片不存在', { status: 404 });
+  }
+  return new Response(res.body, {
+    status: 200,
+    headers: {
+      'Content-Type': res.headers.get('Content-Type') || 'image/jpeg',
+      'Cache-Control': 'public, max-age=31536000, immutable',
+    },
+  });
+}
+
+// ---------- 官方动态 ----------
+const rowToPost = (r: any) => ({
+  id: r.id,
+  authorId: r.author_id,
+  authorName: r.author_name || '官方',
+  // 头像实时从 users 表读取，管理员换了头像这里会自动跟着变
+  authorAvatarUrl: r.author_avatar_url || undefined,
+  content: r.content || '',
+  images: r.images ? JSON.parse(r.images) : [],
+  commentCount: Number(r.comment_count || 0) + Number(r.boost_comments || 0),
+  likes: Number(r.likes_count || 0) + Number(r.boost_likes || 0),
+  liked: Boolean(Number(r.liked || 0)),
+  pinned: Boolean(Number(r.pinned || 0)),
+  category: r.category || 'news',
+  createdAt: r.created_at,
+});
+
+const rowToComment = (r: any) => ({
+  id: r.id,
+  postId: r.post_id,
+  userId: r.user_id,
+  nickname: r.nickname || '用户',
+  userAvatarUrl: r.user_avatar_url || undefined,
+  content: r.content,
+  replyToId: r.reply_to_id || undefined,
+  replyToNickname: r.reply_to_nickname || undefined,
+  createdAt: r.created_at,
+});
+
+async function handleFeedList(env: any, viewerId = '', author = '') {
+  const where = author ? 'WHERE (p.author_id = ?2 OR u.short_id = ?2)' : '';
+  const stmt = env.DB.prepare(
+    `SELECT p.*, u.avatar_url AS author_avatar_url,
+            (SELECT COUNT(*) FROM feed_comments c WHERE c.post_id = p.id) AS comment_count,
+            (SELECT COUNT(*) FROM feed_likes l WHERE l.post_id = p.id) AS likes_count,
+            (SELECT COUNT(*) FROM feed_likes l2 WHERE l2.post_id = p.id AND l2.user_id = ?1) AS liked,
+            COALESCE(fb.likes, 0) AS boost_likes,
+            (SELECT COUNT(*) FROM feed_boost_comments bc WHERE bc.post_id = p.id) AS boost_comments
+     FROM feed_posts p
+     LEFT JOIN users u ON u.id = p.author_id
+     LEFT JOIN feed_boost fb ON fb.post_id = p.id
+     ${where}
+     ORDER BY p.pinned DESC, p.created_at DESC LIMIT 50`,
+  );
+  const res: any = await (author ? stmt.bind(viewerId, author) : stmt.bind(viewerId)).all();
+  return json({ items: (res.results || []).map(rowToPost) });
+}
+
+async function handleFeedCreate(request: Request, env: any, user: any) {
+  if (user.role !== 'admin') return fail('只有官方可以发布', 403);
+  const body: any = await request.json().catch(() => ({}));
+  const content = String(body.content || '').trim();
+  const images = Array.isArray(body.images)
+    ? body.images.slice(0, 9).map((u: unknown) => String(u)).filter(Boolean)
+    : [];
+  if (!content && images.length === 0) return fail('内容不能为空');
+  if (content.length > 5000) return fail('内容太长了');
+
+  const id = 'p_' + randomHex(8);
+  const now = new Date().toISOString();
+  const authorName = user.nickname || '官方';
+  const rawCategory = String(body.category || 'news');
+  const category = ['activity', 'news', 'share'].includes(rawCategory) ? rawCategory : 'news';
+  await env.DB.prepare(
+    'INSERT INTO feed_posts (id, author_id, author_name, content, images, pinned, category, created_at) VALUES (?1,?2,?3,?4,?5,0,?6,?7)',
+  )
+    .bind(id, user.id, authorName, content, JSON.stringify(images), category, now)
+    .run();
+  return json({
+    post: {
+      id,
+      authorId: user.id,
+      authorName,
+      authorAvatarUrl: user.avatarUrl || undefined,
+      content,
+      images,
+      commentCount: 0,
+      pinned: false,
+      category,
+      createdAt: now,
+    },
+  });
+}
+
+// 置顶 / 取消置顶（只有官方能操作）
+async function handleFeedPin(request: Request, env: any, user: any, id: string) {
+  if (user.role !== 'admin') return fail('只有官方可以置顶', 403);
+  const body: any = await request.json().catch(() => ({}));
+  const pinned = body.pinned ? 1 : 0;
+
+  const exists: any = await env.DB.prepare('SELECT id FROM feed_posts WHERE id = ?1').bind(id).first();
+  if (!exists) return fail('动态不存在', 404);
+
+  await env.DB.prepare('UPDATE feed_posts SET pinned = ?1 WHERE id = ?2').bind(pinned, id).run();
+  return json({ ok: true, pinned: Boolean(pinned) });
+}
+
+async function handleFeedDelete(env: any, user: any, id: string) {
+  if (user.role !== 'admin') return fail('无权限', 403);
+  await env.DB.prepare('DELETE FROM feed_likes WHERE post_id = ?1').bind(id).run();
+  await env.DB.prepare('DELETE FROM feed_comments WHERE post_id = ?1').bind(id).run();
+  await env.DB.prepare('DELETE FROM feed_posts WHERE id = ?1').bind(id).run();
+  return json({ ok: true });
+}
+
+async function handleCommentList(env: any, postId: string) {
+  const res: any = await env.DB.prepare(
+    `SELECT c.*, u.avatar_url AS user_avatar_url
+     FROM feed_comments c LEFT JOIN users u ON u.id = c.user_id
+     WHERE c.post_id = ?1 ORDER BY c.created_at ASC LIMIT 200`,
+  )
+    .bind(postId)
+    .all();
+
+  // 官方虚拟评论：与真实评论合并展示，id 加 vc_ 前缀标识为只读
+  const boostRes: any = await env.DB.prepare(
+    'SELECT id, nickname, content, created_at FROM feed_boost_comments WHERE post_id = ?1 ORDER BY created_at ASC LIMIT 200',
+  )
+    .bind(postId)
+    .all()
+    .catch(() => ({ results: [] }));
+
+  const realItems = (res.results || []).map((r: any) => rowToComment(r));
+  const boostItems = (boostRes.results || []).map((r: any) => ({
+    id: `vc_${r.id}`,
+    postId,
+    userId: '',
+    nickname: r.nickname || '匿名',
+    userAvatarUrl: undefined,
+    content: r.content || '',
+    replyToId: undefined,
+    replyToNickname: undefined,
+    createdAt: r.created_at || '',
+  }));
+
+  const items = [...realItems, ...boostItems].sort((a: any, b: any) =>
+    String(a.createdAt || '').localeCompare(String(b.createdAt || '')),
+  );
+  return json({ items });
+}
+
+async function handleCommentCreate(request: Request, env: any, user: any, postId: string) {
+  const body: any = await request.json().catch(() => ({}));
+  const content = String(body.content || '').trim();
+  if (!content) return fail('请输入内容');
+  if (content.length > 500) return fail('评论最多 500 字');
+
+  const post = await env.DB.prepare('SELECT id FROM feed_posts WHERE id = ?1').bind(postId).first();
+  if (!post) return fail('动态不存在', 404);
+
+  // 回复某条评论：记录被回复人，楼中楼只保留一层
+  const replyToId = String(body.replyToId || '').trim();
+  let replyToNickname: string | null = null;
+  if (replyToId) {
+    const target: any = await env.DB.prepare(
+      'SELECT nickname, post_id FROM feed_comments WHERE id = ?1',
+    )
+      .bind(replyToId)
+      .first();
+    if (!target || String(target.post_id) !== String(postId)) return fail('回复的评论不存在', 404);
+    replyToNickname = target.nickname || '用户';
+  }
+
+  const id = 'c_' + randomHex(8);
+  const now = new Date().toISOString();
+  const nickname = user.nickname || '用户';
+  await env.DB.prepare(
+    'INSERT INTO feed_comments (id, post_id, user_id, nickname, content, reply_to_id, reply_to_nickname, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)',
+  )
+    .bind(id, postId, user.id, nickname, content, replyToId || null, replyToNickname, now)
+    .run();
+  return json({
+    comment: {
+      id,
+      postId,
+      userId: user.id,
+      nickname,
+      userAvatarUrl: user.avatarUrl || undefined,
+      content,
+      replyToId: replyToId || undefined,
+      replyToNickname: replyToNickname || undefined,
+      createdAt: now,
+    },
+  });
+}
+
+async function handleCommentDelete(env: any, user: any, id: string) {
+  const row: any = await env.DB.prepare('SELECT user_id FROM feed_comments WHERE id = ?1').bind(id).first();
+  if (!row) return fail('评论不存在', 404);
+  if (!user || (user.role !== 'admin' && String(row.user_id) !== String(user.id))) {
+    return fail('无权限', 403);
+  }
+  await env.DB.prepare('DELETE FROM feed_comments WHERE id = ?1').bind(id).run();
+  return json({ ok: true });
+}
+
+// 点赞 / 取消点赞
+async function handleFeedLike(env: any, user: any, postId: string) {
+  const post = await env.DB.prepare('SELECT id FROM feed_posts WHERE id = ?1').bind(postId).first();
+  if (!post) return fail('动态不存在', 404);
+  const exists: any = await env.DB.prepare(
+    'SELECT 1 AS x FROM feed_likes WHERE post_id = ?1 AND user_id = ?2',
+  )
+    .bind(postId, user.id)
+    .first();
+  if (exists) {
+    await env.DB.prepare('DELETE FROM feed_likes WHERE post_id = ?1 AND user_id = ?2')
+      .bind(postId, user.id)
+      .run();
+  } else {
+    await env.DB.prepare(
+      'INSERT OR IGNORE INTO feed_likes (post_id, user_id, created_at) VALUES (?1,?2,?3)',
+    )
+      .bind(postId, user.id, new Date().toISOString())
+      .run();
+  }
+  const cnt: any = await env.DB.prepare('SELECT COUNT(*) AS n FROM feed_likes WHERE post_id = ?1')
+    .bind(postId)
+    .first();
+  const fb: any = await env.DB.prepare('SELECT likes FROM feed_boost WHERE post_id = ?1')
+    .bind(postId)
+    .first()
+    .catch(() => null);
+  return json({ liked: !exists, likes: Number(cnt?.n || 0) + Number(fb?.likes || 0) });
+}
+
+// 消息箱：我的动态收到的点赞、评论、回复
+async function handleFeedInbox(env: any, user: any) {
+  const since = new Date(Date.now() - 60 * 86400000).toISOString();
+  const likesRes: any = await env.DB.prepare(
+    `SELECT l.post_id, l.created_at, u.nickname
+     FROM feed_likes l
+     JOIN feed_posts p ON p.id = l.post_id
+     LEFT JOIN users u ON u.id = l.user_id
+     WHERE p.author_id = ?1 AND l.created_at >= ?2
+     ORDER BY l.created_at DESC LIMIT 50`,
+  )
+    .bind(user.id, since)
+    .all();
+  const cmtRes: any = await env.DB.prepare(
+    `SELECT c.id, c.post_id, c.nickname, c.content, c.reply_to_nickname, c.created_at
+     FROM feed_comments c JOIN feed_posts p ON p.id = c.post_id
+     WHERE p.author_id = ?1 AND c.created_at >= ?2
+     ORDER BY c.created_at DESC LIMIT 50`,
+  )
+    .bind(user.id, since)
+    .all();
+  return json({
+    likes: (likesRes.results || []).map((r: any) => ({
+      postId: String(r.post_id || ''),
+      nickname: r.nickname || '用户',
+      createdAt: String(r.created_at || ''),
+    })),
+    comments: (cmtRes.results || []).map((r: any) => ({
+      id: String(r.id),
+      postId: String(r.post_id || ''),
+      nickname: r.nickname || '用户',
+      content: String(r.content || ''),
+      replyToNickname: r.reply_to_nickname || '',
+      createdAt: String(r.created_at || ''),
+    })),
+  });
+}
+
+// ---------- 官方通知 ----------
+const NOTICE_KINDS = new Set(['announcement', 'notice', 'activity']);
+const USER_NOTICE_ID = 'n_user_notice';
+
+const toNotice = (r: any) => ({
+  id: r.id,
+  kind: NOTICE_KINDS.has(String(r.kind)) ? String(r.kind) : 'notice',
+  title: r.title || '',
+  content: r.content || '',
+  pinned: Boolean(Number(r.pinned || 0)),
+  read: Boolean(r.read_at),
+  createdAt: r.created_at,
+});
+
+/** 写一条通知；userId 传空表示发给所有人 */
+async function createNotification(
+  env: any,
+  opts: { userId?: string | null; kind?: string; title: string; content: string; pinned?: boolean },
+) {
+  const id = 'n_' + randomHex(8);
+  const now = new Date().toISOString();
+  const kind = NOTICE_KINDS.has(String(opts.kind)) ? String(opts.kind) : 'notice';
+  await env.DB.prepare(
+    'INSERT INTO notifications (id, user_id, kind, title, content, pinned, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7)',
+  )
+    .bind(id, opts.userId || null, kind, opts.title, opts.content, opts.pinned ? 1 : 0, now)
+    .run();
+  return id;
+}
+
+async function handleNotificationList(env: any, user: any) {
+  const res: any = await env.DB.prepare(
+    `SELECT n.*, r.read_at
+     FROM notifications n
+     LEFT JOIN notification_reads r ON r.notification_id = n.id AND r.user_id = ?1
+     WHERE n.user_id IS NULL OR n.user_id = ?1
+     ORDER BY n.pinned DESC, n.created_at DESC
+     LIMIT 100`,
+  )
+    .bind(user.id)
+    .all();
+  const items = (res.results || []).map(toNotice);
+  return json({ items, unreadCount: items.filter((i: any) => !i.read).length });
+}
+
+/** 登录/注册后检查：用户须知是否还没读 */
+async function handlePendingNotice(env: any, user: any) {
+  const row: any = await env.DB.prepare(
+    `SELECT n.id, n.title, n.content
+     FROM notifications n
+     LEFT JOIN notification_reads r ON r.notification_id = n.id AND r.user_id = ?1
+     WHERE n.id = ?2 AND n.user_id IS NULL AND r.read_at IS NULL`,
+  )
+    .bind(user.id, USER_NOTICE_ID)
+    .first();
+  return json({
+    notice: row ? { id: row.id, title: row.title, content: row.content } : null,
+  });
+}
+
+async function handleNotificationRead(request: Request, env: any, user: any) {
+  const body: any = await request.json().catch(() => ({}));
+  const ids: string[] = Array.isArray(body.ids)
+    ? body.ids.map((v: unknown) => String(v)).slice(0, 100)
+    : [];
+  if (ids.length === 0) return json({ ok: true, updated: 0 });
+
+  const now = new Date().toISOString();
+  let updated = 0;
+  for (const id of ids) {
+    const row: any = await env.DB.prepare(
+      'SELECT id FROM notifications WHERE id = ?1 AND (user_id IS NULL OR user_id = ?2)',
+    )
+      .bind(id, user.id)
+      .first();
+    if (!row) continue;
+    await env.DB.prepare(
+      'INSERT OR IGNORE INTO notification_reads (user_id, notification_id, read_at) VALUES (?1,?2,?3)',
+    )
+      .bind(user.id, id, now)
+      .run();
+    updated += 1;
+  }
+  return json({ ok: true, updated });
+}
+
+async function handleAdminNoticeList(env: any) {
+  const res: any = await env.DB.prepare(
+    `SELECT n.*, u.nickname AS target_nickname,
+            (SELECT COUNT(*) FROM notification_reads r WHERE r.notification_id = n.id) AS read_count
+     FROM notifications n
+     LEFT JOIN users u ON u.id = n.user_id
+     ORDER BY n.created_at DESC
+     LIMIT 200`,
+  ).all();
+  return json({
+    items: (res.results || []).map((r: any) => ({
+      ...toNotice(r),
+      userId: r.user_id || null,
+      targetNickname: r.target_nickname || null,
+      readCount: Number(r.read_count || 0),
+    })),
+  });
+}
+
+async function handleAdminNoticeCreate(request: Request, env: any, user: any) {
+  if (!user || user.role !== 'admin') return fail('无权限', 403);
+  const body: any = await request.json().catch(() => ({}));
+  const title = String(body.title || '').trim();
+  const content = String(body.content || '').trim();
+  const kind = NOTICE_KINDS.has(String(body.kind)) ? String(body.kind) : 'notice';
+  const targetUserId = String(body.userId || '').trim();
+  if (!title) return fail('请填写标题');
+  if (!content) return fail('请填写内容');
+  if (title.length > 60) return fail('标题最多 60 个字');
+  if (content.length > 5000) return fail('内容太长了');
+
+  const id = await createNotification(env, {
+    userId: targetUserId || null,
+    kind,
+    title,
+    content,
+    pinned: Boolean(body.pinned),
+  });
+  return json({ ok: true, id });
+}
+
+async function handleAdminNoticePin(request: Request, env: any, user: any, id: string) {
+  if (!user || user.role !== 'admin') return fail('无权限', 403);
+  const body: any = await request.json().catch(() => ({}));
+  const pinned = body.pinned ? 1 : 0;
+  const row: any = await env.DB.prepare('SELECT id FROM notifications WHERE id = ?1').bind(id).first();
+  if (!row) return fail('通知不存在', 404);
+  await env.DB.prepare('UPDATE notifications SET pinned = ?1 WHERE id = ?2').bind(pinned, id).run();
+  return json({ ok: true, pinned: Boolean(pinned) });
+}
+
+async function handleAdminNoticeDelete(env: any, user: any, id: string) {
+  if (!user || user.role !== 'admin') return fail('无权限', 403);
+  if (id === USER_NOTICE_ID) return fail('「用户须知」是内置通知，不能删除');
+  await env.DB.prepare('DELETE FROM notification_reads WHERE notification_id = ?1').bind(id).run();
+  await env.DB.prepare('DELETE FROM notifications WHERE id = ?1').bind(id).run();
+  return json({ ok: true });
+}
+
+// ---------- 聊天记录 ----------
+const chatIdOf = (userId: string, characterId: string) => `${userId}__${characterId}`;
+
+async function handleChatList(env: any, user: any) {
+  const res: any = await env.DB.prepare(
+    'SELECT * FROM chats WHERE user_id = ?1 ORDER BY updated_at DESC LIMIT 100',
+  )
+    .bind(user.id)
+    .all();
+  return json({
+    items: (res.results || []).map((r: any) => ({
+      id: r.id,
+      characterId: r.character_id,
+      characterName: r.character_name || '',
+      portraitUrl: r.portrait_url || '',
+      gradientFrom: r.gradient_from || '',
+      gradientTo: r.gradient_to || '',
+      lastMessage: r.last_message || '',
+      updatedAt: r.updated_at,
+    })),
+  });
+}
+
+async function handleChatMessages(env: any, user: any, characterId: string) {
+  const chatId = chatIdOf(user.id, characterId);
+  const res: any = await env.DB.prepare(
+    'SELECT id, role, content, created_at FROM chat_messages WHERE chat_id = ?1 AND role != \'system\' ORDER BY created_at ASC, rowid ASC LIMIT 500',
+  )
+    .bind(chatId)
+    .all();
+  return json({
+    messages: (res.results || []).map((r: any) => ({
+      id: r.id,
+      conversationId: characterId,
+      role: r.role,
+      content: r.content,
+      createdAt: r.created_at,
+    })),
+  });
+}
+
+async function handleChatSync(request: Request, env: any, user: any, characterId: string) {
+  const body: any = await request.json().catch(() => ({}));
+  const incoming: any[] = Array.isArray(body.messages) ? body.messages : [];
+  const chatId = chatIdOf(user.id, characterId);
+  const now = new Date().toISOString();
+  const lastMessage = incoming.length
+    ? String(incoming[incoming.length - 1].content || '').slice(0, 300)
+    : '';
+
+  await env.DB.prepare(
+    `INSERT INTO chats (id, user_id, character_id, character_name, portrait_url, gradient_from, gradient_to, last_message, created_at, updated_at)
+     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?9)
+     ON CONFLICT(id) DO UPDATE SET
+       character_name = excluded.character_name,
+       portrait_url = excluded.portrait_url,
+       gradient_from = excluded.gradient_from,
+       gradient_to = excluded.gradient_to,
+       last_message = excluded.last_message,
+       updated_at = excluded.updated_at`,
+  )
+    .bind(
+      chatId,
+      user.id,
+      characterId,
+      body.characterName ? String(body.characterName) : '',
+      body.portraitUrl ? String(body.portraitUrl) : null,
+      body.gradientFrom ? String(body.gradientFrom) : null,
+      body.gradientTo ? String(body.gradientTo) : null,
+      lastMessage,
+      now,
+    )
+    .run();
+
+  const existing: any = await env.DB.prepare('SELECT id, role, content FROM chat_messages WHERE chat_id = ?1')
+    .bind(chatId)
+    .all();
+  const rows: any[] = existing.results || [];
+  const existMap = new Map(rows.map((r: any) => [String(r.id), String(r.content)]));
+  const incomingIds = new Set(incoming.map((m: any) => String(m?.id || '')));
+
+  // 已压缩成前情提要的时间点：早于该时间的旧对话不再被前端同步回写
+  const summaryRow: any = await env.DB.prepare(
+    "SELECT created_at FROM chat_messages WHERE chat_id = ?1 AND role = 'system' AND content LIKE '【前情提要】%' ORDER BY created_at DESC LIMIT 1",
+  )
+    .bind(chatId)
+    .first();
+  const summarizedBefore = String(summaryRow?.created_at || '');
+
+  const stmts: any[] = [];
+  for (const r of rows) {
+    // 系统摘要消息不随前端同步删除，否则前情提要会丢失
+    if (r.role === 'system') continue;
+    if (!incomingIds.has(String(r.id))) {
+      stmts.push(env.DB.prepare('DELETE FROM chat_messages WHERE id = ?1').bind(r.id));
+    }
+  }
+  for (const m of incoming) {
+    const id = String(m?.id || '');
+    const content = String(m?.content || '');
+    if (!id || !content) continue;
+    const role = m?.role === 'assistant' ? 'assistant' : 'user';
+    const createdAt = String(m?.createdAt || now);
+    // 已压缩进摘要的旧对话不重复插入
+    if (summarizedBefore && createdAt <= summarizedBefore) continue;
+    if (!existMap.has(id)) {
+      stmts.push(
+        env.DB.prepare(
+          'INSERT OR IGNORE INTO chat_messages (id, chat_id, role, content, created_at) VALUES (?1,?2,?3,?4,?5)',
+        ).bind(id, chatId, role, content, createdAt),
+      );
+    } else if (existMap.get(id) !== content) {
+      stmts.push(env.DB.prepare('UPDATE chat_messages SET content = ?1 WHERE id = ?2').bind(content, id));
+    }
+  }
+  if (stmts.length) await env.DB.batch(stmts);
+
+  return json({ ok: true, count: incoming.length });
+}
+
+async function handleChatDelete(env: any, user: any, characterId: string) {
+  const chatId = chatIdOf(user.id, characterId);
+  await env.DB.prepare('DELETE FROM chat_messages WHERE chat_id = ?1').bind(chatId).run();
+  await env.DB.prepare('DELETE FROM chats WHERE id = ?1').bind(chatId).run();
+  return json({ ok: true });
+}
+
+// ---------- 设置 / 充值订单 ----------
+// 1 元 = 100 币，1 币 = 1 分，所以金额（分）= 币数
+async function getSetting(env: any, key: string) {
+  const row: any = await env.DB.prepare('SELECT value FROM app_settings WHERE key = ?1').bind(key).first();
+  return row?.value ? String(row.value) : '';
+}
+
+async function handlePublicSettings(env: any) {
+  return json({
+    wxQr: await getSetting(env, 'wx_qr'),
+    zfbQr: await getSetting(env, 'zfb_qr'),
+    coinsPerYuan: COINS_PER_YUAN,
+    basicCoins: COINS_BASIC,
+    superCoins: COINS_SUPER,
+  });
+}
+
+async function handleAdminSetSetting(request: Request, env: any, user: any) {
+  if (user.role !== 'admin') return fail('无权限', 403);
+  const body: any = await request.json().catch(() => ({}));
+  const key = String(body.key || '').trim();
+  const value = String(body.value || '');
+  if (!['wx_qr', 'zfb_qr'].includes(key)) return fail('不支持的设置项');
+  const now = new Date().toISOString();
+  await env.DB.prepare(
+    'INSERT INTO app_settings (key, value, updated_at) VALUES (?1,?2,?3) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at',
+  )
+    .bind(key, value, now)
+    .run();
+  return json({ ok: true });
+}
+
+// ---------- 横幅弹幕（发现页 / 官方动态顶部滚动条）----------
+const BANNER_SETTING_KEY = 'site_banner';
+
+const DEFAULT_BANNER = {
+  enabled: false,
+  items: [] as string[],
+  duration: 12,
+  pages: { discover: true, community: true },
+};
+
+function normalizeBanner(raw: string) {
+  let parsed: any = null;
+  try {
+    parsed = raw ? JSON.parse(raw) : null;
+  } catch {
+    parsed = null;
+  }
+  if (!parsed || typeof parsed !== 'object') {
+    return { ...DEFAULT_BANNER, items: [], pages: { ...DEFAULT_BANNER.pages } };
+  }
+  const items = (Array.isArray(parsed.items) ? parsed.items : [])
+    .map((s: any) => String(s ?? '').replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .slice(0, 20)
+    .map((s: string) => s.slice(0, 120));
+  const d = Number(parsed.duration);
+  return {
+    enabled: parsed.enabled === true,
+    items,
+    duration: Number.isFinite(d) ? Math.min(120, Math.max(3, Math.round(d))) : 12,
+    pages: {
+      discover: parsed?.pages?.discover !== false,
+      community: parsed?.pages?.community !== false,
+    },
+  };
+}
+
+async function readBanner(env: any) {
+  return normalizeBanner(await getSetting(env, BANNER_SETTING_KEY));
+}
+
+/** 前台读取：关掉时不下发文案，避免泄露草稿内容 */
+async function handlePublicBanner(env: any) {
+  const cfg = await readBanner(env);
+  if (!cfg.enabled || cfg.items.length === 0) return json({ ...cfg, items: [] });
+  return json(cfg);
+}
+
+async function handleAdminGetBanner(env: any) {
+  return json({ config: await readBanner(env) });
+}
+
+async function handleAdminSaveBanner(request: Request, env: any, user: any) {
+  if (user.role !== 'admin') return fail('无权限', 403);
+  const body: any = await request.json().catch(() => ({}));
+  const items = (Array.isArray(body.items) ? body.items : [])
+    .map((s: any) => String(s ?? '').trim())
+    .filter(Boolean);
+  if (items.length > 20) return fail('最多 20 条弹幕');
+  if (items.some((s: string) => s.length > 120)) return fail('单条弹幕最多 120 个字');
+  const d = Number(body.duration);
+  const duration = Number.isFinite(d) ? Math.min(120, Math.max(3, Math.round(d))) : 12;
+  const pages = {
+    discover: body?.pages?.discover !== false,
+    community: body?.pages?.community !== false,
+  };
+  const enabled = body.enabled === true;
+  if (!pages.discover && !pages.community) return fail('请至少选择一个展示位置');
+  if (enabled && items.length === 0) return fail('请至少填写一条弹幕');
+
+  const cfg = { enabled, items, duration, pages };
+  const now = new Date().toISOString();
+  await env.DB.prepare(
+    'INSERT INTO app_settings (key, value, updated_at) VALUES (?1,?2,?3) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at',
+  )
+    .bind(BANNER_SETTING_KEY, JSON.stringify(cfg), now)
+    .run();
+  return json({ ok: true, config: cfg });
+}
+
+const rowToOrder = (r: any) => ({
+  id: r.id,
+  userId: r.user_id,
+  nickname: r.nickname || '',
+  amountFen: Number(r.amount_fen || 0),
+  coins: Number(r.coins || 0),
+  status: r.status,
+  remark: r.remark || '',
+  createdAt: r.created_at,
+  submittedAt: r.submitted_at || null,
+  paidAt: r.paid_at || null,
+});
+
+// 角色赞赏人数（公开计数，按不同用户去重）
+async function handleCharacterTipCount(env: any, characterId: string) {
+  const row: any = await env.DB.prepare(
+    'SELECT COUNT(DISTINCT user_id) AS n FROM tips WHERE character_id = ?1',
+  )
+    .bind(characterId)
+    .first()
+    .catch(() => null);
+  const b: any = await env.DB.prepare(
+    'SELECT tips FROM character_boost WHERE character_id = ?1',
+  )
+    .bind(characterId)
+    .first()
+    .catch(() => null);
+  return json({ count: Number(row?.n || 0) + Number(b?.tips || 0) });
+}
+
+async function handleTipCreate(request: Request, env: any, user: any) {
+  try {
+    const body: any = await request.json().catch(() => ({}));
+    const characterId = String(body?.characterId || '').slice(0, 64);
+    const characterName = String(body?.characterName || '').slice(0, 40);
+    const amount = Math.floor(Number(body?.amount || 0));
+    if (!characterId) return fail('缺少角色信息');
+    if (!Number.isFinite(amount) || amount < 1) return fail('最低赞赏 1 币');
+    if (amount > 5000) return fail('单笔赞赏不能超过 5000 币');
+    const upd: any = await env.DB.prepare(
+      'UPDATE users SET coins = coins - ?1 WHERE id = ?2 AND coins >= ?1',
+    ).bind(amount, user.id).run();
+    if (!upd?.meta?.changes) return fail('共鸣币不足', 400);
+    const row: any = await env.DB.prepare('SELECT coins FROM users WHERE id = ?1').bind(user.id).first();
+    const balance = Number(row?.coins || 0);
+    const now = new Date().toISOString();
+    await env.DB.prepare(
+      'INSERT INTO tips (id, character_id, character_name, user_id, type, amount, create_time) VALUES (?1,?2,?3,?4,?5,?6,?7)',
+    ).bind('t_' + randomHex(10), characterId, characterName, user.id, 'coin', amount, now).run();
+    await logCoins(env, user.id, -amount, balance, 'tip', `赞赏角色${characterName ? ` · ${characterName}` : ''}`);
+    await notifyAdmin(env, '收到共鸣币赞赏', `角色：${characterName || '未命名'}\n币数：${amount}\n来自：${user.nickname || '用户'}`, 5);
+    return json({ ok: true, coins: balance });
+  } catch {
+    return fail('赞赏失败，请稍后再试', 500);
+  }
+}
+
+async function handleTipCashCreate(request: Request, env: any, user: any) {
+  try {
+    const body: any = await request.json().catch(() => ({}));
+    const characterId = String(body?.characterId || '').slice(0, 64);
+    const characterName = String(body?.characterName || '').slice(0, 40);
+    const amount = Math.round(Number(body?.amount || 0) * 100) / 100;
+    const remark = String(body?.remark || '').slice(0, 60);
+    if (!characterId) return fail('缺少角色信息');
+    if (!Number.isFinite(amount) || amount < 1) return fail('最低赞赏 1 元');
+    if (amount > 500) return fail('单笔赞赏不能超过 500 元');
+    const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    const cnt: any = await env.DB.prepare(
+      "SELECT COUNT(1) AS n FROM tips WHERE user_id = ?1 AND type = 'cash' AND create_time >= ?2",
+    ).bind(user.id, since).first();
+    if (Number(cnt?.n || 0) >= 5) return fail('今日赞赏提交次数已达上限', 429);
+    const now = new Date().toISOString();
+    await env.DB.prepare(
+      'INSERT INTO tips (id, character_id, character_name, user_id, type, amount, remark, create_time) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)',
+    ).bind('t_' + randomHex(10), characterId, characterName, user.id, 'cash', amount, remark, now).run();
+    await notifyAdmin(env, '收到现金赞赏', `角色：${characterName || '未命名'}\n金额：¥${amount.toFixed(2)}\n来自：${user.nickname || '用户'}\n备注：${remark || '未填'}`, 5);
+    return json({ ok: true });
+  } catch {
+    return fail('提交失败，请稍后再试', 500);
+  }
+}
+
+async function handleOrderCreate(request: Request, env: any, user: any) {
+  const body: any = await request.json().catch(() => ({}));
+  const amountFen = Math.floor(Number(body.amountFen || 0));
+  if (!Number.isFinite(amountFen) || amountFen < 100) return fail('充值金额至少 1 元');
+  if (amountFen > 100000) return fail('单笔最多 1000 元');
+  const first = await isFirstRecharge(env, user.id, '');
+  const coins = amountFen + (first ? (FIRST_RECHARGE_BONUS[String(amountFen)] || 0) : 0);
+  const id = 'o_' + randomHex(10);
+  const now = new Date().toISOString();
+  await env.DB.prepare(
+    'INSERT INTO orders (id, user_id, nickname, amount_fen, coins, status, channel, created_at, updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?8)',
+  )
+    .bind(id, user.id, user.nickname || '', amountFen, coins, 'pending', 'qr', now)
+    .run();
+  return json({ order: { id, amountFen, coins, status: 'pending', createdAt: now } });
+}
+
+async function handleOrderSubmit(request: Request, env: any, user: any, id: string) {
+  const body: any = await request.json().catch(() => ({}));
+  const row: any = await env.DB.prepare('SELECT * FROM orders WHERE id = ?1').bind(id).first();
+  if (!row) return fail('订单不存在', 404);
+  if (String(row.user_id) !== String(user.id)) return fail('无权限', 403);
+  if (row.status !== 'pending') return json({ ok: true, status: row.status });
+  const now = new Date().toISOString();
+  await env.DB.prepare('UPDATE orders SET remark = ?1, submitted_at = ?2, updated_at = ?2 WHERE id = ?3')
+    .bind(String(body.remark || '').slice(0, 200), now, id)
+    .run();
+  await notifyAdmin(
+    env,
+    '充值待审核',
+    `用户：${row.nickname || '未填'}\n金额：¥${(Number(row.amount_fen) / 100).toFixed(2)}\n到账币：${row.coins}\n订单：${String(id).slice(-6)}`,
+    5,
+  );
+  return json({ ok: true, status: 'pending' });
+}
+
+async function handleOrderGet(env: any, user: any, id: string) {
+  const row: any = await env.DB.prepare('SELECT * FROM orders WHERE id = ?1').bind(id).first();
+  if (!row) return fail('订单不存在', 404);
+  if (String(row.user_id) !== String(user.id) && user.role !== 'admin') return fail('无权限', 403);
+  return json({ order: rowToOrder(row) });
+}
+
+async function handleMyOrders(env: any, user: any) {
+  const res: any = await env.DB.prepare(
+    'SELECT * FROM orders WHERE user_id = ?1 ORDER BY created_at DESC LIMIT 100',
+  )
+    .bind(user.id)
+    .all();
+  return json({ items: (res.results || []).map(rowToOrder) });
+}
+
+async function handleAdminOrders(env: any, url: URL) {
+  const status = url.searchParams.get('status') || 'pending';
+  const kw = (url.searchParams.get('keyword') || '').trim();
+  let sql = 'SELECT o.*, COALESCE(u.nickname, o.nickname) AS nickname FROM orders o LEFT JOIN users u ON u.id = o.user_id';
+  if (status === 'pending' || status === 'paid' || status === 'rejected') {
+    sql += ` WHERE o.status = '${status}'`;
+  }
+  sql += ' ORDER BY o.created_at DESC LIMIT 300';
+
+  const res: any = await env.DB.prepare(sql).all();
+  let items = (res.results || []).map(rowToOrder);
+  if (kw) {
+    const lower = kw.toLowerCase();
+    items = items.filter(
+      (o: any) =>
+        String(o.nickname).toLowerCase().includes(lower) ||
+        String(o.userId).toLowerCase().includes(lower) ||
+        String(o.id).toLowerCase().includes(lower),
+    );
+  }
+  return json({ items });
+}
+
+async function handleAdminOrderConfirm(env: any, user: any, id: string) {
+  if (user.role !== 'admin') return fail('无权限', 403);
+  const now = new Date().toISOString();
+  const upd: any = await env.DB.prepare(
+    "UPDATE orders SET status = 'paid', paid_at = ?1, updated_at = ?1 WHERE id = ?2 AND status != 'paid'",
+  )
+    .bind(now, id)
+    .run();
+  if (!upd?.meta?.changes) return json({ ok: true, already: true });
+  const row: any = await env.DB.prepare('SELECT coins, user_id, amount_fen FROM orders WHERE id = ?1').bind(id).first();
+  let coins = Number(row?.coins || 0);
+  if (row) {
+    const amountFen = Number(row.amount_fen || 0);
+    const first = await isFirstRecharge(env, row.user_id, id);
+    coins = amountFen + (first ? (FIRST_RECHARGE_BONUS[String(amountFen)] || 0) : 0);
+    if (coins !== Number(row.coins || 0)) {
+      await env.DB.prepare('UPDATE orders SET coins = ?1 WHERE id = ?2').bind(coins, id).run();
+    }
+    await env.DB.prepare('UPDATE users SET coins = coins + ?1 WHERE id = ?2').bind(coins, row.user_id).run();
+    const after: any = await env.DB.prepare('SELECT coins FROM users WHERE id = ?1').bind(row.user_id).first();
+    await logCoins(
+      env,
+      row.user_id,
+      coins,
+      Number(after?.coins || 0),
+      'recharge',
+      `充值 ¥${(Number(row.amount_fen || 0) / 100).toFixed(2)}`,
+    );
+  }
+  return json({ ok: true, coins });
+}
+
+async function handleAdminOrderReject(env: any, user: any, id: string) {
+  if (user.role !== 'admin') return fail('无权限', 403);
+  await env.DB.prepare(
+    "UPDATE orders SET status = 'rejected', updated_at = ?1 WHERE id = ?2 AND status = 'pending'",
+  )
+    .bind(new Date().toISOString(), id)
+    .run();
+  return json({ ok: true });
+}
+
+// 展示数据（虚拟浏览/点赞/粉丝），只影响前台展示
+async function handleAdminBoosts(env: any, user: any) {
+  if (user.role !== 'admin') return fail('无权限', 403);
+  const res: any = await env.DB.prepare(
+    `SELECT c.id, c.name, c.views, c.likes, c.followers_count,
+            COALESCE(b.views, 0) AS b_views,
+            COALESCE(b.likes, 0) AS b_likes,
+            COALESCE(b.followers, 0) AS b_followers,
+            COALESCE(b.tips, 0) AS b_tips,
+            (SELECT COUNT(DISTINCT user_id) FROM tips t WHERE t.character_id = c.id) AS real_tips
+     FROM characters c LEFT JOIN character_boost b ON b.character_id = c.id
+     ORDER BY c.created_at DESC LIMIT 500`,
+  ).all();
+  return json({
+    items: (res.results || []).map((r: any) => ({
+      id: r.id,
+      name: r.name || '未命名',
+      realViews: Number(r.views || 0),
+      realLikes: Number(r.likes || 0),
+      realFollowers: Number(r.followers_count || 0),
+      boostViews: Number(r.b_views || 0),
+      boostLikes: Number(r.b_likes || 0),
+      boostFollowers: Number(r.b_followers || 0),
+      boostTips: Number(r.b_tips || 0),
+      realTips: Number(r.real_tips || 0),
+    })),
+  });
+}
+
+async function handleAdminBoostSave(request: Request, env: any, user: any) {
+  if (user.role !== 'admin') return fail('无权限', 403);
+  const body: any = await request.json().catch(() => ({}));
+  const characterId = String(body.characterId || '').trim();
+  if (!characterId) return fail('缺少角色');
+  const clamp = (v: any) => Math.max(0, Math.min(10000000, Math.floor(Number(v) || 0)));
+  const views = clamp(body.views);
+  const likes = clamp(body.likes);
+  const followers = clamp(body.followers);
+  const tips = clamp(body.tips);
+  const now = new Date().toISOString();
+  await env.DB.prepare(
+    `INSERT INTO character_boost (character_id, views, likes, followers, tips, updated_at)
+     VALUES (?1,?2,?3,?4,?5,?6)
+     ON CONFLICT(character_id) DO UPDATE SET views=?2, likes=?3, followers=?4, tips=?5, updated_at=?6`,
+  )
+    .bind(characterId, views, likes, followers, tips, now)
+    .run();
+  return json({ ok: true });
+}
+
+async function handleAdminFeedBoosts(env: any, user: any) {
+  if (user.role !== 'admin') return fail('无权限', 403);
+  const res: any = await env.DB.prepare(
+    `SELECT p.id,
+            CASE WHEN p.content = '' OR p.content IS NULL THEN '[图片动态]' ELSE substr(p.content, 1, 30) END AS excerpt,
+            p.author_name, p.pinned,
+            (SELECT COUNT(*) FROM feed_likes l WHERE l.post_id = p.id) AS real_likes,
+            (SELECT COUNT(*) FROM feed_comments c WHERE c.post_id = p.id) AS real_comments,
+            COALESCE(fb.likes, 0) AS boost_likes,
+            (SELECT COUNT(*) FROM feed_boost_comments bc WHERE bc.post_id = p.id) AS boost_comments
+     FROM feed_posts p LEFT JOIN feed_boost fb ON fb.post_id = p.id
+     ORDER BY p.pinned DESC, p.created_at DESC LIMIT 200`,
+  ).all();
+  return json({
+    items: (res.results || []).map((r: any) => ({
+      id: r.id,
+      excerpt: r.excerpt,
+      authorName: r.author_name || '官方',
+      pinned: Boolean(Number(r.pinned || 0)),
+      realLikes: Number(r.real_likes || 0),
+      realComments: Number(r.real_comments || 0),
+      boostLikes: Number(r.boost_likes || 0),
+      boostComments: Number(r.boost_comments || 0),
+    })),
+  });
+}
+
+async function handleAdminFeedBoostSave(request: Request, env: any, user: any) {
+  if (user.role !== 'admin') return fail('无权限', 403);
+  const body: any = await request.json().catch(() => ({}));
+  const postId = String(body.postId || '').trim();
+  if (!postId) return fail('缺少动态');
+  const clamp = (v: any) => Math.max(0, Math.min(10000000, Math.floor(Number(v) || 0)));
+  const likes = clamp(body.likes);
+  const comments = clamp(body.comments);
+  const now = new Date().toISOString();
+  await env.DB.prepare(
+    `INSERT INTO feed_boost (post_id, likes, comments, updated_at)
+     VALUES (?1,?2,?3,?4)
+     ON CONFLICT(post_id) DO UPDATE SET likes=?2, comments=?3, updated_at=?4`,
+  )
+    .bind(postId, likes, comments, now)
+    .run();
+  return json({ ok: true });
+}
+
+// 后台：官方动态虚拟评论列表
+async function handleAdminFeedBoostComments(env: any, user: any, postId: string) {
+  if (user.role !== 'admin') return fail('无权限', 403);
+  const res: any = await env.DB.prepare(
+    'SELECT id, post_id, nickname, content, created_at FROM feed_boost_comments WHERE post_id = ?1 ORDER BY created_at DESC LIMIT 200',
+  )
+    .bind(postId)
+    .all()
+    .catch(() => ({ results: [] }));
+  return json({
+    items: (res.results || []).map((r: any) => ({
+      id: String(r.id),
+      postId: String(r.post_id),
+      nickname: r.nickname || '',
+      content: r.content || '',
+      createdAt: r.created_at || '',
+    })),
+  });
+}
+
+// 后台：新增官方动态虚拟评论
+async function handleAdminFeedBoostCommentSave(request: Request, env: any, user: any) {
+  if (user.role !== 'admin') return fail('无权限', 403);
+  const body: any = await request.json().catch(() => ({}));
+  const postId = String(body.postId || '').trim();
+  const nickname = String(body.nickname || '').trim();
+  const content = String(body.content || '').trim();
+  if (!postId || !nickname || !content) return fail('动态、昵称、内容都不能为空');
+  const id = 'fbc_' + randomHex(10);
+  const at = new Date(String(body?.createdAt || ''));
+  await env.DB.prepare(
+    'INSERT INTO feed_boost_comments (id, post_id, nickname, content, created_at) VALUES (?1,?2,?3,?4,?5)',
+  )
+    .bind(id, postId, nickname, content, isNaN(at.getTime()) ? new Date().toISOString() : at.toISOString())
+    .run();
+  return json({ ok: true, id });
+}
+
+// 后台：删除官方动态虚拟评论
+async function handleAdminFeedBoostCommentDelete(env: any, user: any, id: string) {
+  if (user.role !== 'admin') return fail('无权限', 403);
+  await env.DB.prepare('DELETE FROM feed_boost_comments WHERE id = ?1').bind(id).run();
+  return json({ ok: true });
+}
+
+// 后台：调整官方动态虚拟评论时间
+async function handleAdminFeedBoostCommentTime(request: Request, env: any, user: any, id: string) {
+  if (user.role !== 'admin') return fail('无权限', 403);
+  const body: any = await request.json().catch(() => ({}));
+  const t = new Date(String(body?.createdAt || ''));
+  if (isNaN(t.getTime())) return fail('时间格式不正确');
+  await env.DB.prepare('UPDATE feed_boost_comments SET created_at = ?1 WHERE id = ?2')
+    .bind(t.toISOString(), id)
+    .run();
+  return json({ ok: true, createdAt: t.toISOString() });
+}
+
+// 后台：调整角色虚拟评论时间
+async function handleAdminBoostCommentTime(request: Request, env: any, user: any, id: string) {
+  if (user.role !== 'admin') return fail('无权限', 403);
+  const body: any = await request.json().catch(() => ({}));
+  const t = new Date(String(body?.createdAt || ''));
+  if (isNaN(t.getTime())) return fail('时间格式不正确');
+  await env.DB.prepare('UPDATE character_boost_comments SET created_at = ?1 WHERE id = ?2')
+    .bind(t.toISOString(), id)
+    .run();
+  return json({ ok: true, createdAt: t.toISOString() });
+}
+
+// 角色虚拟评论（公开读取）
+async function handleCharacterBoostComments(env: any, characterId: string) {
+  const res: any = await env.DB.prepare(
+    'SELECT id, nickname, content, created_at FROM character_boost_comments WHERE character_id = ?1 ORDER BY created_at DESC LIMIT 100',
+  )
+    .bind(characterId)
+    .all()
+    .catch(() => ({ results: [] }));
+  return json({
+    items: (res.results || []).map((r: any) => ({
+      id: String(r.id),
+      characterId,
+      userId: '',
+      userNickname: r.nickname || '匿名',
+      userAvatarUrl: undefined,
+      content: r.content || '',
+      createdAt: r.created_at || '',
+    })),
+  });
+}
+
+// 后台：列出全部虚拟评论
+async function handleAdminBoostComments(env: any, user: any) {
+  if (user.role !== 'admin') return fail('无权限', 403);
+  const res: any = await env.DB.prepare(
+    `SELECT b.id, b.character_id, b.nickname, b.content, b.created_at,
+            c.name AS character_name
+     FROM character_boost_comments b
+     LEFT JOIN characters c ON c.id = b.character_id
+     ORDER BY b.created_at DESC LIMIT 500`,
+  )
+    .all()
+    .catch(() => ({ results: [] }));
+  return json({
+    items: (res.results || []).map((r: any) => ({
+      id: String(r.id),
+      characterId: String(r.character_id),
+      characterName: r.character_name || '',
+      nickname: r.nickname || '',
+      content: r.content || '',
+      createdAt: r.created_at || '',
+    })),
+  });
+}
+
+// 后台：新增虚拟评论
+async function handleAdminBoostCommentSave(request: Request, env: any, user: any) {
+  if (user.role !== 'admin') return fail('无权限', 403);
+  const body: any = await request.json().catch(() => ({}));
+  const characterId = String(body.characterId || '').trim();
+  const nickname = String(body.nickname || '').trim();
+  const content = String(body.content || '').trim();
+  if (!characterId || !nickname || !content) return fail('角色、昵称、内容都不能为空');
+  const id = 'bc_' + randomHex(10);
+  const at = new Date(String(body?.createdAt || ''));
+  await env.DB.prepare(
+    'INSERT INTO character_boost_comments (id, character_id, nickname, content, created_at) VALUES (?1,?2,?3,?4,?5)',
+  )
+    .bind(id, characterId, nickname, content, isNaN(at.getTime()) ? new Date().toISOString() : at.toISOString())
+    .run();
+  return json({ ok: true, id });
+}
+
+// 后台：删除虚拟评论
+async function handleAdminBoostCommentDelete(env: any, user: any, id: string) {
+  if (user.role !== 'admin') return fail('无权限', 403);
+  await env.DB.prepare('DELETE FROM character_boost_comments WHERE id = ?1').bind(id).run();
+  return json({ ok: true });
+}
+
+async function handleAdminNotifications(env: any) {
+  const pending: any = await env.DB.prepare(
+    "SELECT COUNT(*) AS n, MAX(created_at) AS last FROM orders WHERE status = 'pending'",
+  ).first();
+  const submitted: any = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM orders WHERE status = 'pending' AND submitted_at IS NOT NULL",
+  ).first();
+  return json({
+    pendingOrders: Number(pending?.n || 0),
+    awaitingReview: Number(submitted?.n || 0),
+    lastPendingAt: pending?.last || null,
+  });
+}
+
+// ---------- 资产流水 ----------
+async function logCoins(
+  env: any,
+  userId: string,
+  delta: number,
+  balanceAfter: number,
+  kind: string,
+  note: string,
+) {
+  try {
+    await env.DB.prepare(
+      'INSERT INTO coin_logs (id, user_id, delta, balance_after, kind, note, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7)',
+    )
+      .bind('l_' + randomHex(10), userId, delta, balanceAfter, kind, note, new Date().toISOString())
+      .run();
+  } catch {
+    /* 流水失败不影响主流程 */
+  }
+}
+
+async function handleCoinLogs(env: any, user: any, url: URL) {
+  const limit = Math.min(Number(url.searchParams.get('limit') || 100), 300);
+  const res: any = await env.DB.prepare(
+    'SELECT id, delta, balance_after, kind, note, created_at FROM coin_logs WHERE user_id = ?1 ORDER BY created_at DESC LIMIT ?2',
+  )
+    .bind(user.id, limit)
+    .all();
+  return json({
+    items: (res.results || []).map((r: any) => ({
+      id: r.id,
+      delta: Number(r.delta || 0),
+      balanceAfter: Number(r.balance_after || 0),
+      kind: r.kind,
+      note: r.note || '',
+      createdAt: r.created_at,
+    })),
+  });
+}
+
+// ---------- 点赞 / 收藏 ----------
+async function handleToggleLike(env: any, user: any, id: string) {
+  const exists: any = await env.DB.prepare(
+    'SELECT 1 AS x FROM character_likes WHERE user_id = ?1 AND character_id = ?2',
+  )
+    .bind(user.id, id)
+    .first();
+  const ch: any = await env.DB.prepare('SELECT likes FROM characters WHERE id = ?1').bind(id).first();
+  if (!ch) return fail('角色不存在', 404);
+
+  let liked: boolean;
+  if (exists) {
+    await env.DB.prepare('DELETE FROM character_likes WHERE user_id = ?1 AND character_id = ?2')
+      .bind(user.id, id)
+      .run();
+    await env.DB.prepare('UPDATE characters SET likes = MAX(0, likes - 1) WHERE id = ?1').bind(id).run();
+    liked = false;
+  } else {
+    await env.DB.prepare(
+      'INSERT OR IGNORE INTO character_likes (user_id, character_id, created_at) VALUES (?1,?2,?3)',
+    )
+      .bind(user.id, id, new Date().toISOString())
+      .run();
+    await env.DB.prepare('UPDATE characters SET likes = likes + 1 WHERE id = ?1').bind(id).run();
+    liked = true;
+  }
+
+  const after: any = await env.DB.prepare('SELECT likes FROM characters WHERE id = ?1').bind(id).first();
+  const boost: any = await env.DB.prepare('SELECT likes FROM character_boost WHERE character_id = ?1')
+    .bind(id)
+    .first()
+    .catch(() => null);
+  const realLikes = Number(after?.likes || 0);
+  return json({ liked, likes: realLikes + Number(boost?.likes || 0) });
+}
+
+async function handleToggleFavorite(env: any, user: any, id: string) {
+  const exists: any = await env.DB.prepare(
+    'SELECT 1 AS x FROM favorites WHERE user_id = ?1 AND character_id = ?2',
+  )
+    .bind(user.id, id)
+    .first();
+  if (exists) {
+    await env.DB.prepare('DELETE FROM favorites WHERE user_id = ?1 AND character_id = ?2')
+      .bind(user.id, id)
+      .run();
+    return json({ favorited: false });
+  }
+  const ch: any = await env.DB.prepare('SELECT id FROM characters WHERE id = ?1').bind(id).first();
+  if (!ch) return fail('角色不存在', 404);
+  await env.DB.prepare(
+    'INSERT OR IGNORE INTO favorites (user_id, character_id, created_at) VALUES (?1,?2,?3)',
+  )
+    .bind(user.id, id, new Date().toISOString())
+    .run();
+  return json({ favorited: true });
+}
+
+async function handleMyFavorites(env: any, user: any) {
+  const res: any = await env.DB.prepare(
+    'SELECT c.* FROM favorites f JOIN characters c ON c.id = f.character_id WHERE f.user_id = ?1 ORDER BY f.created_at DESC LIMIT 200',
+  )
+    .bind(user.id)
+    .all();
+  return json({ items: (res.results || []).map(rowToCharacter) });
+}
+
+async function handleBrowseHistory(env: any, user: any) {
+  const res: any = await env.DB.prepare(
+    `SELECT c.*, b.viewed_at
+     FROM character_browse_history b
+     JOIN characters c ON c.id = b.character_id
+     WHERE b.user_id = ?1
+     ORDER BY b.viewed_at DESC
+     LIMIT 100`,
+  )
+    .bind(user.id)
+    .all();
+  return json({
+    items: (res.results || []).map((r: any) => ({ ...rowToCharacter(r), viewedAt: r.viewed_at })),
+  });
+}
+
+async function handleChangePassword(request: Request, env: any, user: any) {
+  const body: any = await request.json().catch(() => ({}));
+  const oldPwd = String(body.oldPassword || '');
+  const newPwd = String(body.newPassword || '');
+  if (newPwd.length < 6) return fail('新密码至少 6 位');
+
+  const row: any = await env.DB.prepare('SELECT password_hash, salt FROM users WHERE id = ?1')
+    .bind(user.id)
+    .first();
+  if (!row) return fail('用户不存在', 404);
+  const oldHash = await hashPassword(oldPwd, row.salt);
+  if (oldHash !== row.password_hash) return fail('原密码不对', 403);
+
+  const salt = randomHex(16);
+  const hash = await hashPassword(newPwd, salt);
+  await env.DB.prepare('UPDATE users SET password_hash = ?1, salt = ?2 WHERE id = ?3')
+    .bind(hash, salt, user.id)
+    .run();
+  // 其它设备全部下线，当前设备换一个新会话
+  await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1').bind(user.id).run();
+  const token = await createSession(env, user.id);
+  return json({ ok: true }, 200, { 'Set-Cookie': sessionCookie(token, SESSION_MS / 1000) });
+}
+
+async function handleAdminResetPassword(request: Request, env: any, user: any, id: string) {
+  if (user.role !== 'admin') return fail('无权限', 403);
+  const body: any = await request.json().catch(() => ({}));
+  const password = String(body.password || '');
+  if (password.length < 6) return fail('临时密码至少 6 位');
+  const target: any = await env.DB.prepare('SELECT id, nickname FROM users WHERE id = ?1').bind(id).first();
+  if (!target) return fail('用户不存在', 404);
+
+  const salt = randomHex(16);
+  const hash = await hashPassword(password, salt);
+  await env.DB.prepare('UPDATE users SET password_hash = ?1, salt = ?2 WHERE id = ?3')
+    .bind(hash, salt, id)
+    .run();
+  // 重置后强制下线，用户要用新密码重新登录
+  await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1').bind(id).run();
+  return json({ ok: true, nickname: target.nickname });
+}
+
+// ---------- 用户管理 ----------
+async function handleAdminUsers(env: any, url: URL) {
+  const kw = (url.searchParams.get('keyword') || '').trim();
+  const res: any = await env.DB.prepare(
+    'SELECT id, short_id, nickname, role, coins, status, created_at, last_seen_at FROM users ORDER BY created_at DESC LIMIT 500',
+  ).all();
+  let items = (res.results || []).map((r: any) => ({
+    id: r.id,
+    shortId: r.short_id,
+    nickname: r.nickname,
+    role: r.role,
+    coins: Number(r.coins || 0),
+    status: r.status || 'active',
+    createdAt: r.created_at,
+    lastSeenAt: Number(r.last_seen_at || 0),
+  }));
+  if (kw) {
+    const lower = kw.toLowerCase();
+    items = items.filter(
+      (u: any) =>
+        String(u.nickname).toLowerCase().includes(lower) ||
+        String(u.id).toLowerCase().includes(lower) ||
+        String(u.shortId).includes(kw),
+    );
+  }
+  return json({ items });
+}
+
+async function handleAdminUserCoins(request: Request, env: any, user: any, id: string) {
+  if (user.role !== 'admin') return fail('无权限', 403);
+  const body: any = await request.json().catch(() => ({}));
+  const delta = Math.trunc(Number(body.delta || 0));
+  if (!delta) return fail('数量不能为 0');
+  const target: any = await env.DB.prepare('SELECT coins FROM users WHERE id = ?1').bind(id).first();
+  if (!target) return fail('用户不存在', 404);
+  const next = Math.max(0, Number(target.coins || 0) + delta);
+  await env.DB.prepare('UPDATE users SET coins = ?1 WHERE id = ?2').bind(next, id).run();
+  await logCoins(env, id, next - Number(target.coins || 0), next, 'adjust', delta > 0 ? '管理员发放' : '管理员扣除');
+  await createNotification(env, {
+    userId: id,
+    kind: 'notice',
+    title: delta > 0 ? '奖励发放' : '金币扣除',
+    content:
+      delta > 0
+        ? `管理员给你发放了 ${delta} 金币，当前余额 ${next} 金币。`
+        : `管理员扣除了 ${Math.abs(delta)} 金币，当前余额 ${next} 金币。`,
+  });
+  return json({ ok: true, coins: next });
+}
+
+async function handleAdminUsersBatchCoins(request: Request, env: any, user: any) {
+  if (user.role !== 'admin') return fail('无权限', 403);
+  const body: any = await request.json().catch(() => ({}));
+  const delta = Math.trunc(Number(body.delta || 0));
+  const ids: string[] = Array.isArray(body.ids) ? body.ids.map((v: unknown) => String(v)) : [];
+  if (!delta) return fail('数量不能为 0');
+  if (ids.length === 0) return fail('请先选择用户');
+  const stmts = ids.map((id) =>
+    env.DB.prepare('UPDATE users SET coins = MAX(0, coins + ?1) WHERE id = ?2').bind(delta, id),
+  );
+  await env.DB.batch(stmts);
+  for (const id of ids) {
+    const row: any = await env.DB.prepare('SELECT coins FROM users WHERE id = ?1').bind(id).first();
+    if (row) {
+      await logCoins(env, id, delta, Number(row.coins || 0), 'adjust', '管理员批量调整');
+      await createNotification(env, {
+        userId: id,
+        kind: 'notice',
+        title: delta > 0 ? '奖励发放' : '金币扣除',
+        content:
+          delta > 0
+            ? `管理员给你发放了 ${delta} 金币，当前余额 ${Number(row.coins || 0)} 金币。`
+            : `管理员扣除了 ${Math.abs(delta)} 金币，当前余额 ${Number(row.coins || 0)} 金币。`,
+      });
+    }
+  }
+  return json({ ok: true, updated: ids.length });
+}
+
+async function notifyAccountStatus(env: any, userId: string, status: string) {
+  if (status === 'banned') {
+    await createNotification(env, {
+      userId,
+      kind: 'notice',
+      title: '账号封禁通知',
+      content: '你的账号已被管理员封禁。如有疑问，请联系管理员。',
+    });
+  } else if (status === 'muted') {
+    await createNotification(env, {
+      userId,
+      kind: 'notice',
+      title: '账号禁言通知',
+      content: '你的账号已被管理员禁言，请友善交流，等待解禁。',
+    });
+  } else {
+    await createNotification(env, {
+      userId,
+      kind: 'notice',
+      title: '账号恢复通知',
+      content: '你的账号状态已恢复正常。',
+    });
+  }
+}
+
+async function handleAdminUserStatus(request: Request, env: any, user: any, id: string) {
+  if (user.role !== 'admin') return fail('无权限', 403);
+  const body: any = await request.json().catch(() => ({}));
+  const status = ['active', 'banned', 'muted'].includes(String(body.status)) ? String(body.status) : 'active';
+  if (String(id) === String(user.id) && status !== 'active') return fail('不能封禁自己');
+  await env.DB.prepare('UPDATE users SET status = ?1 WHERE id = ?2').bind(status, id).run();
+  await notifyAccountStatus(env, id, status);
+  return json({ ok: true, status });
+}
+
+async function handleAdminUsersBatchStatus(request: Request, env: any, user: any) {
+  if (user.role !== 'admin') return fail('无权限', 403);
+  const body: any = await request.json().catch(() => ({}));
+  const ids: string[] = Array.isArray(body.ids) ? body.ids.map((v: unknown) => String(v)) : [];
+  const status = ['active', 'banned', 'muted'].includes(String(body.status)) ? String(body.status) : 'banned';
+  if (ids.length === 0) return fail('请先选择用户');
+  const stmts = ids
+    .filter((id) => !(String(id) === String(user.id) && status !== 'active'))
+    .map((id) => env.DB.prepare('UPDATE users SET status = ?1 WHERE id = ?2').bind(status, id));
+  if (stmts.length) await env.DB.batch(stmts);
+  for (const id of ids) {
+    if (String(id) === String(user.id) && status !== 'active') continue;
+    await notifyAccountStatus(env, id, status);
+  }
+  return json({ ok: true, updated: stmts.length });
+}
+
+// ---------- 后台数据看板 ----------
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+async function handleAdminStats(env: any, start?: string, end?: string) {
+  const now = Date.now();
+  const today = dayKey();
+  const weekAgo = dayKey(6);
+  const todayStartIso = new Date(`${today}T00:00:00+08:00`).toISOString();
+
+  // 区间参数：YYYY-MM-DD；不合法或缺失时回退到近 7 天，保持原有口径不变
+  const dateRe = /^\d{4}-\d{2}-\d{2}$/;
+  const rangeStart = start && dateRe.test(start) ? start : weekAgo;
+  let rangeEnd = end && dateRe.test(end) ? end : today;
+  if (rangeStart > rangeEnd) rangeEnd = rangeStart;
+
+  const one = async (sql: string, ...args: any[]) => {
+    const row: any = await env.DB.prepare(sql).bind(...args).first();
+    return row || {};
+  };
+  const all = async (sql: string, ...args: any[]) => {
+    const res: any = await env.DB.prepare(sql).bind(...args).all();
+    return res.results || [];
+  };
+
+  const totalRow = await one('SELECT COUNT(*) AS n FROM users');
+  const newRow = await one('SELECT COUNT(*) AS n FROM users WHERE created_at >= ?1', todayStartIso);
+  const onlineRow = await one('SELECT COUNT(*) AS n FROM users WHERE last_seen_at > ?1', now - 5 * 60 * 1000);
+  const dauRow = await one('SELECT COUNT(*) AS n FROM user_daily WHERE day = ?1', today);
+  const wauRow = await one('SELECT COUNT(DISTINCT user_id) AS n FROM user_daily WHERE day >= ?1', weekAgo);
+  const inviteRow = await one(
+    "SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN status='unused' THEN 1 ELSE 0 END),0) AS unused FROM invite_codes",
+  );
+
+  const usageSql =
+    "SELECT COALESCE(SUM(basic_count),0) AS basic, COALESCE(SUM(super_count),0) AS super_, COALESCE(SUM(coins),0) AS coins FROM usage_daily WHERE day = ?1";
+  const todayUsage = await one(usageSql, today);
+  const weekUsage = await one(
+    "SELECT COALESCE(SUM(basic_count),0) AS basic, COALESCE(SUM(super_count),0) AS super_, COALESCE(SUM(coins),0) AS coins FROM usage_daily WHERE day >= ?1 AND day <= ?2",
+    rangeStart,
+    rangeEnd,
+  );
+
+  const seriesRows = await all(
+    `SELECT day, COALESCE(SUM(basic_count),0) AS basic, COALESCE(SUM(super_count),0) AS super_, COALESCE(SUM(coins),0) AS coins
+     FROM usage_daily WHERE day >= ?1 AND day <= ?2 GROUP BY day ORDER BY day ASC`,
+    rangeStart,
+    rangeEnd,
+  );
+  // 访客按天统计单独取，表缺失时静默回退，不影响主看板
+  const visitRows: any[] = await all(
+    'SELECT date, COUNT(*) AS vcnt FROM visits WHERE date >= ?1 AND date <= ?2 GROUP BY date',
+    rangeStart,
+    rangeEnd,
+  ).catch(() => []);
+
+  // 赞赏记录：表缺失时静默回退，不影响主看板
+  const tipDailyRows: any[] = await all(
+    `SELECT date(create_time, '+8 hours') AS day, COUNT(*) AS n,
+       COALESCE(SUM(CASE WHEN type = 'cash' THEN amount ELSE 0 END), 0) AS cash,
+       COALESCE(SUM(CASE WHEN type = 'coin' THEN amount ELSE 0 END), 0) AS coins
+     FROM tips
+     WHERE date(create_time, '+8 hours') >= ?1 AND date(create_time, '+8 hours') <= ?2
+     GROUP BY day ORDER BY day ASC`,
+    rangeStart,
+    rangeEnd,
+  ).catch(() => []);
+  const tipListRows: any[] = await all(
+    `SELECT id, character_id, character_name, type, amount, create_time FROM tips
+     WHERE date(create_time, '+8 hours') >= ?1 AND date(create_time, '+8 hours') <= ?2
+     ORDER BY create_time DESC LIMIT 200`,
+    rangeStart,
+    rangeEnd,
+  ).catch(() => []);
+
+  const build = (raw: any) => {
+    const basic = Number(raw?.basic || 0);
+    const superCount = Number(raw?.super_ || 0);
+    const coins = Number(raw?.coins || 0);
+    // 全部按精确值返回，取整只在前端显示时做，避免 0.015 被抹成 0.02
+    const revenue = Math.round((coins / COINS_PER_YUAN) * 1e6) / 1e6;
+    const cost = Math.round((basic * COST_BASIC + superCount * COST_SUPER) * 1e6) / 1e6;
+    return {
+      total: basic + superCount,
+      basic,
+      super: superCount,
+      coins,
+      revenue,
+      cost,
+      profit: Math.round((revenue - cost) * 1e6) / 1e6,
+    };
+  };
+
+  const usageMap: Record<string, any> = {};
+  for (const row of seriesRows) usageMap[String(row.day)] = row;
+  const visitMap: Record<string, number> = {};
+  for (const row of visitRows || []) visitMap[String(row.date)] = Number(row.vcnt || 0);
+  const tipDayMap: Record<string, { count: number; cashAmount: number; coinAmount: number }> = {};
+  for (const row of tipDailyRows || []) {
+    tipDayMap[String(row.day)] = {
+      count: Number(row.n || 0),
+      cashAmount: Math.round(Number(row.cash || 0) * 1e6) / 1e6,
+      coinAmount: Number(row.coins || 0),
+    };
+  }
+
+  // 枚举区间内每一天（北京时间），无数据的日期补 0，保证图表连续
+  const rangeDays: string[] = [];
+  let t = new Date(`${rangeStart}T00:00:00+08:00`).getTime();
+  const tEnd = new Date(`${rangeEnd}T00:00:00+08:00`).getTime();
+  while (t <= tEnd) {
+    rangeDays.push(new Date(t + 8 * 3600 * 1000).toISOString().slice(0, 10));
+    t += 86400000;
+  }
+
+  const series: any[] = [];
+  for (const d of rangeDays) {
+    series.push({
+      day: d,
+      visitors: visitMap[d] || 0,
+      ...build(usageMap[d]),
+      tips: tipDayMap[d] || { count: 0, cashAmount: 0, coinAmount: 0 },
+    });
+  }
+
+  // 访客汇总：表未就绪时静默回退 0，不影响看板渲染
+  const vToday = await one('SELECT COUNT(*) AS n FROM visits WHERE date = ?1', today).catch(() => ({}) as any);
+  const vLast7 = await one('SELECT COUNT(DISTINCT ip_hash) AS n FROM visits WHERE date >= ?1', weekAgo).catch(
+    () => ({}) as any,
+  );
+  const vTotal = await one('SELECT COUNT(*) AS n FROM visits').catch(() => ({}) as any);
+
+  // 充值数据：只统计已到账订单，按北京时间日期区间过滤
+  const rechargeRow: any = await one(
+    `SELECT COUNT(*) AS n, COALESCE(SUM(amount_fen), 0) AS fen, COALESCE(SUM(coins), 0) AS coins
+     FROM orders
+     WHERE status = 'paid'
+       AND date(COALESCE(paid_at, created_at), '+8 hours') >= ?1
+       AND date(COALESCE(paid_at, created_at), '+8 hours') <= ?2`,
+    rangeStart,
+    rangeEnd,
+  ).catch(() => ({}) as any);
+  const tipSummary = { count: 0, cashAmount: 0, coinAmount: 0 };
+  for (const row of tipDailyRows || []) {
+    tipSummary.count += Number(row.n || 0);
+    tipSummary.cashAmount += Number(row.cash || 0);
+    tipSummary.coinAmount += Number(row.coins || 0);
+  }
+  tipSummary.cashAmount = Math.round(tipSummary.cashAmount * 1e6) / 1e6;
+
+  return json({
+    users: {
+      total: Number(totalRow.n || 0),
+      newToday: Number(newRow.n || 0),
+      online: Number(onlineRow.n || 0),
+      dau: Number(dauRow.n || 0),
+      wau: Number(wauRow.n || 0),
+    },
+    today: build(todayUsage),
+    week: build(weekUsage),
+    series,
+    visitors: {
+      today: Number(vToday.n || 0),
+      last7: Number(vLast7.n || 0),
+      total: Number(vTotal.n || 0),
+    },
+    invites: { total: Number(inviteRow.n || 0), unused: Number(inviteRow.unused || 0) },
+    tips: {
+      count: tipSummary.count,
+      cashAmount: tipSummary.cashAmount,
+      coinAmount: tipSummary.coinAmount,
+      list: (tipListRows || []).map((r: any) => ({
+        id: String(r.id),
+        characterId: r.character_id || '',
+        characterName: r.character_name || '',
+        type: r.type === 'coin' ? 'coin' : 'cash',
+        amount: Number(r.amount || 0),
+        createTime: String(r.create_time || ''),
+      })),
+    },
+    recharge: {
+      count: Number(rechargeRow?.n || 0),
+      amount: Math.round(Number(rechargeRow?.fen || 0)) / 100,
+      coins: Number(rechargeRow?.coins || 0),
+    },
+    pricing: { coinsPerYuan: COINS_PER_YUAN, basicCoins: COINS_BASIC, superCoins: COINS_SUPER },
+  });
+}
+
+// ---------- 访客上报（无需登录） ----------
+async function handleVisit(request: Request, env: any): Promise<Response> {
+  const date = dayKey();
+  const rawIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
+  const ipHash = await sha256(rawIp);
+  let from = 'share';
+  try {
+    const body: any = await request.json();
+    if (body && typeof body.from === 'string' && body.from.trim()) from = body.from.trim().slice(0, 32);
+  } catch {
+    /* body 可选，解析失败用默认值 */
+  }
+  try {
+    await env.DB.prepare(
+      'INSERT OR IGNORE INTO visits (ip_hash, date, from_src, created_at) VALUES (?1, ?2, ?3, ?4)',
+    )
+      .bind(ipHash, date, from, Date.now())
+      .run();
+  } catch {
+    /* 写入失败不阻断访问 */
+  }
+  return new Response(null, { status: 204 });
+}
+
+async function notifyAdmin(env: any, title: string, message: string, _priority = 4) {
+  try {
+    const key = env?.SERVERCHAN_KEY;
+    if (!key) return;
+    const body = new URLSearchParams({ title, desp: message }).toString();
+    await fetch(`https://sctapi.ftqq.com/${key}.send`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body,
+    });
+  } catch (_) {
+  }
+}
+
+// ---------- 路由 ----------
+export const onRequest = async (ctx: any): Promise<Response> => {
+  const { request, env } = ctx;
+  const url = new URL(request.url);
+  const path = url.pathname.replace(/^\/api/, '').replace(/\/+$/, '') || '/';
+  const method = request.method.toUpperCase();
+
+  try {
+    if (path === '/health' && method === 'GET') {
+      const users: any = await env.DB.prepare('SELECT COUNT(*) AS n FROM users').first();
+      return json({ ok: true, users: Number(users?.n || 0) });
+    }
+
+    // 访客上报：无需登录，失败不影响访问
+    if (path === '/visit' && method === 'POST') return await handleVisit(request, env);
+
+    if (path === '/auth/register' && method === 'POST') return await handleRegister(request, env);
+    if (path === '/auth/login' && method === 'POST') return await handleLogin(request, env);
+    if (path === '/auth/logout' && method === 'POST') return await handleLogout(request, env);
+
+    if (path === '/auth/me' && method === 'GET') {
+      const user = await getSessionUser(env, request, true);
+      if (!user) return fail('未登录', 401);
+      if (user.status === 'banned') return fail('账号已被封禁，如有疑问请联系管理员', 403);
+      return json({ user: toUser(user) });
+    }
+
+    if (path === '/auth/password' && method === 'POST') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleChangePassword(request, env, user);
+    }
+
+    if (path === '/auth/profile' && (method === 'PATCH' || method === 'POST')) {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      const body: any = await request.json().catch(() => ({}));
+
+      const patch: Record<string, any> = {};
+      if (typeof body.nickname === 'string') {
+        const nickname = body.nickname.trim();
+        if (!nickname) return fail('昵称不能为空');
+        if (nickname.length > 20) return fail('昵称最多 20 个字');
+        const dup: any = await env.DB.prepare('SELECT id FROM users WHERE nickname = ?1 AND id != ?2')
+          .bind(nickname, user.id)
+          .first();
+        if (dup) return fail('这个昵称已经有人用了');
+        patch.nickname = nickname;
+      }
+      if (typeof body.avatarUrl === 'string') patch.avatar_url = body.avatarUrl || null;
+      if (typeof body.signature === 'string') patch.signature = body.signature.slice(0, 100);
+
+      const keys = Object.keys(patch);
+      if (keys.length === 0) return fail('没有要修改的内容');
+      const sets = keys.map((k, i) => `${k} = ?${i + 1}`).join(', ');
+      const args = keys.map((k) => patch[k]);
+      await env.DB.prepare(`UPDATE users SET ${sets} WHERE id = ?${keys.length + 1}`)
+        .bind(...args, user.id)
+        .run();
+
+      const row: any = await env.DB.prepare(
+        'SELECT id, short_id, nickname, role, coins, avatar_url, signature FROM users WHERE id = ?1',
+      )
+        .bind(user.id)
+        .first();
+      return json({ user: toUser(row) });
+    }
+
+    if (path === '/invites' && method === 'GET') {
+      const user = await getSessionUser(env, request);
+      if (!user || user.role !== 'admin') return fail('无权限', 403);
+      return json({ items: await inviteItems(env) });
+    }
+
+    if (path === '/invites/generate' && method === 'POST') {
+      const user = await getSessionUser(env, request);
+      if (!user || user.role !== 'admin') return fail('无权限', 403);
+      return await generateInvite(env);
+    }
+
+    // 旧接口：注册已合并到 /auth/register，这里只返回提示
+    if (path === '/invites/consume' && method === 'POST') {
+      return fail('请使用注册页面完成注册', 410);
+    }
+
+    if (path === '/chat' && method === 'POST') return await handleChat(request, env, ctx);
+
+    if (path === '/upload' && method === 'POST') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleUpload(request, env);
+    }
+
+    const imgMatch = path.match(/^\/img\/(.+)$/);
+    if (imgMatch && method === 'GET') {
+      return await handleImage(env, decodeURIComponent(imgMatch[1]));
+    }
+
+    const publicUserMatch = path.match(/^\/users\/([^/]+)\/public$/);
+    if (publicUserMatch && method === 'GET') {
+      const viewer = await getSessionUser(env, request);
+      return await handleUserPublicProfile(env, decodeURIComponent(publicUserMatch[1]), viewer?.id || '');
+    }
+
+    const userFollowMatch = path.match(/^\/users\/([^/]+)\/follow$/);
+    if (userFollowMatch && method === 'POST') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleUserFollow(env, user, decodeURIComponent(userFollowMatch[1]));
+    }
+
+    if (path === '/characters' && method === 'GET') {
+      const user = await getSessionUser(env, request);
+      return await handleCharacterList(env, user, new URL(request.url));
+    }
+    if (path === '/characters' && method === 'POST') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleCharacterSave(request, env, user);
+    }
+    if (path === '/characters/import' && method === 'POST') {
+      const user = await getSessionUser(env, request);
+      if (!user || user.role !== 'admin') return fail('无权限', 403);
+      const body: any = await request.json().catch(() => ({}));
+      const items = Array.isArray(body.items) ? body.items : [];
+      let imported = 0;
+      for (const item of items) {
+        if (!item || !item.name) continue;
+        const now = new Date().toISOString();
+        // 强制归属到当前管理员账号，避免旧的 authorId 对不上
+        const c = characterColumns(
+          { ...item, authorId: user.id },
+          user,
+          String(item.id || 'c_' + randomHex(8)),
+          now,
+        );
+        c.authorId = String(user.id);
+        await insertCharacter(env, c);
+        imported += 1;
+      }
+      return json({ imported });
+    }
+    const boostCommentsMatch = path.match(/^\/characters\/([^/]+)\/comments$/);
+    if (boostCommentsMatch && method === 'GET') {
+      return await handleCharacterBoostComments(env, decodeURIComponent(boostCommentsMatch[1]));
+    }
+
+    const tipCountMatch = path.match(/^\/characters\/([^/]+)\/tip-count$/);
+    if (tipCountMatch && method === 'GET') {
+      return await handleCharacterTipCount(env, decodeURIComponent(tipCountMatch[1]));
+    }
+
+    const charMatch = path.match(/^\/characters\/([^/]+)$/);
+    if (charMatch) {
+      const cid = decodeURIComponent(charMatch[1]);
+      const user = await getSessionUser(env, request);
+      if (method === 'GET') {
+        const row: any = await env.DB.prepare('SELECT * FROM characters WHERE id = ?1').bind(cid).first();
+        if (!row) return fail('角色不存在', 404);
+        const isPublic = row.visibility === 'public' && row.status === 'active';
+        const isOwner = user && String(row.author_id) === String(user.id);
+        const isAdmin = user && user.role === 'admin';
+        if (!isPublic && !isOwner && !isAdmin) return fail('无权限', 403);
+        const payload: any = rowToCharacter(row);
+        // 匿名访问只返回公开字段，隐藏内部作者 ID
+        if (!user) delete payload.authorId;
+        if (user) {
+          const likeRow: any = await env.DB.prepare(
+            'SELECT 1 AS x FROM character_likes WHERE user_id = ?1 AND character_id = ?2',
+          )
+            .bind(user.id, cid)
+            .first();
+          const favRow: any = await env.DB.prepare(
+            'SELECT 1 AS x FROM favorites WHERE user_id = ?1 AND character_id = ?2',
+          )
+            .bind(user.id, cid)
+            .first();
+          payload.liked = Boolean(likeRow);
+          payload.favorited = Boolean(favRow);
+
+          // 浏览计数：每人每角色每天只算一次
+          try {
+            const day = dayKey();
+            const ins: any = await env.DB.prepare(
+              'INSERT OR IGNORE INTO character_view_daily (user_id, character_id, day) VALUES (?1,?2,?3)',
+            )
+              .bind(user.id, cid, day)
+              .run();
+            if (ins?.meta?.changes) {
+              await env.DB.prepare('UPDATE characters SET views = views + 1 WHERE id = ?1').bind(cid).run();
+              payload.views = Number(payload.views || 0) + 1;
+            }
+          } catch {
+            /* 浏览统计失败不影响详情 */
+          }
+
+          // 浏览历史：每个角色只保留最近一次
+          try {
+            await env.DB.prepare(
+              `INSERT INTO character_browse_history (user_id, character_id, viewed_at)
+               VALUES (?1,?2,?3)
+               ON CONFLICT(user_id, character_id) DO UPDATE SET viewed_at = excluded.viewed_at`,
+            )
+              .bind(user.id, cid, new Date().toISOString())
+              .run();
+          } catch {
+            /* 历史记录失败不影响详情 */
+          }
+        }
+        const boostRow: any = await env.DB.prepare(
+          'SELECT views, likes, followers FROM character_boost WHERE character_id = ?1',
+        )
+          .bind(cid)
+          .first()
+          .catch(() => null);
+        if (boostRow) {
+          payload.views = Number(payload.views || 0) + Number(boostRow.views || 0);
+          payload.likes = Number(payload.likes || 0) + Number(boostRow.likes || 0);
+          payload.followersCount = Number(payload.followersCount || 0) + Number(boostRow.followers || 0);
+        }
+        return json({ character: payload });
+      }
+      if (method === 'PATCH' || method === 'PUT') {
+        if (!user) return fail('请先登录', 401);
+        return await handleCharacterSave(request, env, user, cid);
+      }
+      if (method === 'DELETE') {
+        if (!user) return fail('请先登录', 401);
+        return await handleCharacterDelete(env, user, cid);
+      }
+    }
+
+    if (path === '/notifications' && method === 'GET') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleNotificationList(env, user);
+    }
+
+    if (path === '/notifications/pending-notice' && method === 'GET') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handlePendingNotice(env, user);
+    }
+
+    if (path === '/notifications/read' && method === 'POST') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleNotificationRead(request, env, user);
+    }
+
+    if (path === '/feed' && method === 'GET') {
+      const viewer = await getSessionUser(env, request);
+      return await handleFeedList(env, viewer?.id || '', new URL(request.url).searchParams.get('author') || '');
+    }
+
+    if (path === '/feed/inbox' && method === 'GET') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      if (user.role !== 'admin') return fail('无权限', 403);
+      return await handleFeedInbox(env, user);
+    }
+
+    const feedLike = path.match(/^\/feed\/([^/]+)\/like$/);
+    if (feedLike && method === 'POST') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleFeedLike(env, user, decodeURIComponent(feedLike[1]));
+    }
+    if (path === '/feed' && method === 'POST') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleFeedCreate(request, env, user);
+    }
+
+    const feedPin = path.match(/^\/feed\/([^/]+)\/pin$/);
+    if (feedPin && (method === 'POST' || method === 'PATCH')) {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleFeedPin(request, env, user, decodeURIComponent(feedPin[1]));
+    }
+
+    const delComment = path.match(/^\/feed\/comment\/([^/]+)$/);
+    if (delComment && method === 'DELETE') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleCommentDelete(env, user, decodeURIComponent(delComment[1]));
+    }
+
+    const feedComments = path.match(/^\/feed\/([^/]+)\/comments$/);
+    if (feedComments) {
+      const pid = decodeURIComponent(feedComments[1]);
+      if (method === 'GET') return await handleCommentList(env, pid);
+      if (method === 'POST') {
+        const user = await getSessionUser(env, request);
+        if (!user) return fail('请先登录', 401);
+        return await handleCommentCreate(request, env, user, pid);
+      }
+    }
+
+    const feedPost = path.match(/^\/feed\/([^/]+)$/);
+    if (feedPost && method === 'DELETE') {
+      const user = await getSessionUser(env, request);
+      if (!user || user.role !== 'admin') return fail('无权限', 403);
+      return await handleFeedDelete(env, user, decodeURIComponent(feedPost[1]));
+    }
+
+    if (path === '/chats' && method === 'GET') {      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleChatList(env, user);
+    }
+
+    const chatMatch = path.match(/^\/chats\/([^/]+)$/);
+    if (chatMatch) {
+      const cid = decodeURIComponent(chatMatch[1]);
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      if (method === 'GET') return await handleChatMessages(env, user, cid);
+      if (method === 'PUT' || method === 'POST') return await handleChatSync(request, env, user, cid);
+      if (method === 'DELETE') return await handleChatDelete(env, user, cid);
+    }
+
+    if (path === '/settings/public' && method === 'GET') return await handlePublicSettings(env);
+
+    if (path === '/banner' && method === 'GET') return await handlePublicBanner(env);
+    if (path === '/admin/banner' && method === 'GET') {
+      const user = await getSessionUser(env, request);
+      if (!user || user.role !== 'admin') return fail('无权限', 403);
+      return await handleAdminGetBanner(env);
+    }
+    if (path === '/admin/banner' && (method === 'POST' || method === 'PUT')) {
+      const user = await getSessionUser(env, request);
+      if (!user || user.role !== 'admin') return fail('无权限', 403);
+      return await handleAdminSaveBanner(request, env, user);
+    }
+
+    if (path === '/tips' && method === 'POST') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleTipCreate(request, env, user);
+    }
+
+    if (path === '/tips/cash' && method === 'POST') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleTipCashCreate(request, env, user);
+    }
+
+    if (path === '/orders' && method === 'POST') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleOrderCreate(request, env, user);
+    }
+    if (path === '/orders/mine' && method === 'GET') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleMyOrders(env, user);
+    }
+    const orderSubmit = path.match(/^\/orders\/([^/]+)\/submit$/);
+    if (orderSubmit && method === 'POST') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleOrderSubmit(request, env, user, decodeURIComponent(orderSubmit[1]));
+    }
+    const orderGet = path.match(/^\/orders\/([^/]+)$/);
+    if (orderGet && method === 'GET') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleOrderGet(env, user, decodeURIComponent(orderGet[1]));
+    }
+
+    if (path === '/admin/boost-comments' && method === 'GET') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleAdminBoostComments(env, user);
+    }
+    if (path === '/admin/boost-comments' && method === 'POST') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleAdminBoostCommentSave(request, env, user);
+    }
+    const boostCommentDel = path.match(/^\/admin\/boost-comments\/([^/]+)$/);
+    if (boostCommentDel && method === 'DELETE') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleAdminBoostCommentDelete(env, user, decodeURIComponent(boostCommentDel[1]));
+    }
+    if (boostCommentDel && method === 'PATCH') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleAdminBoostCommentTime(request, env, user, decodeURIComponent(boostCommentDel[1]));
+    }
+
+    if (path === '/admin/feed-boosts' && method === 'GET') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleAdminFeedBoosts(env, user);
+    }
+    if (path === '/admin/feed-boosts' && method === 'POST') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleAdminFeedBoostSave(request, env, user);
+    }
+
+    if (path === '/admin/feed-boost-comments' && method === 'GET') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      const postId = url.searchParams.get('postId') || '';
+      if (!postId) return fail('缺少 postId');
+      return await handleAdminFeedBoostComments(env, user, postId);
+    }
+    if (path === '/admin/feed-boost-comments' && method === 'POST') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleAdminFeedBoostCommentSave(request, env, user);
+    }
+    const feedBoostCommentDel = path.match(/^\/admin\/feed-boost-comments\/([^/]+)$/);
+    if (feedBoostCommentDel && method === 'DELETE') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleAdminFeedBoostCommentDelete(env, user, decodeURIComponent(feedBoostCommentDel[1]));
+    }
+    if (feedBoostCommentDel && method === 'PATCH') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleAdminFeedBoostCommentTime(request, env, user, decodeURIComponent(feedBoostCommentDel[1]));
+    }
+
+    if (path === '/admin/boosts' && method === 'GET') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleAdminBoosts(env, user);
+    }
+    if (path === '/admin/boosts' && method === 'POST') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleAdminBoostSave(request, env, user);
+    }
+    if (path === '/admin/orders' && method === 'GET') {
+      const user = await getSessionUser(env, request);
+      if (!user || user.role !== 'admin') return fail('无权限', 403);
+      return await handleAdminOrders(env, url);
+    }
+    const adminOrderAct = path.match(/^\/admin\/orders\/([^/]+)\/(confirm|reject)$/);
+    if (adminOrderAct && method === 'POST') {
+      const user = await getSessionUser(env, request);
+      if (!user || user.role !== 'admin') return fail('无权限', 403);
+      const oid = decodeURIComponent(adminOrderAct[1]);
+      if (adminOrderAct[2] === 'confirm') return await handleAdminOrderConfirm(env, user, oid);
+      return await handleAdminOrderReject(env, user, oid);
+    }
+    if (path === '/admin/settings' && method === 'POST') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleAdminSetSetting(request, env, user);
+    }
+    if (path === '/admin/notifications' && method === 'GET') {
+      const user = await getSessionUser(env, request);
+      if (!user || user.role !== 'admin') return fail('无权限', 403);
+      return await handleAdminNotifications(env);
+    }
+
+    if (path === '/admin/notices' && method === 'GET') {
+      const user = await getSessionUser(env, request);
+      if (!user || user.role !== 'admin') return fail('无权限', 403);
+      return await handleAdminNoticeList(env);
+    }
+    if (path === '/admin/notices' && method === 'POST') {
+      const user = await getSessionUser(env, request);
+      if (!user || user.role !== 'admin') return fail('无权限', 403);
+      return await handleAdminNoticeCreate(request, env, user);
+    }
+    const adminNoticeMatch = path.match(/^\/admin\/notices\/([^/]+)$/);
+    if (adminNoticeMatch && method === 'DELETE') {
+      const user = await getSessionUser(env, request);
+      if (!user || user.role !== 'admin') return fail('无权限', 403);
+      return await handleAdminNoticeDelete(env, user, decodeURIComponent(adminNoticeMatch[1]));
+    }
+    const adminNoticePin = path.match(/^\/admin\/notices\/([^/]+)\/pin$/);
+    if (adminNoticePin && (method === 'POST' || method === 'PATCH')) {
+      const user = await getSessionUser(env, request);
+      if (!user || user.role !== 'admin') return fail('无权限', 403);
+      return await handleAdminNoticePin(request, env, user, decodeURIComponent(adminNoticePin[1]));
+    }
+
+    if (path === '/coins/logs' && method === 'GET') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleCoinLogs(env, user, url);
+    }
+
+    if (path === '/favorites' && method === 'GET') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleMyFavorites(env, user);
+    }
+
+    if (path === '/history' && method === 'GET') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleBrowseHistory(env, user);
+    }
+
+    const likeMatch = path.match(/^\/characters\/([^/]+)\/(like|favorite)$/);
+    if (likeMatch && method === 'POST') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      const cid = decodeURIComponent(likeMatch[1]);
+      if (likeMatch[2] === 'like') return await handleToggleLike(env, user, cid);
+      return await handleToggleFavorite(env, user, cid);
+    }
+
+    if (path === '/admin/users' && method === 'GET') {
+      const user = await getSessionUser(env, request);
+      if (!user || user.role !== 'admin') return fail('无权限', 403);
+      return await handleAdminUsers(env, url);
+    }
+    if (path === '/admin/users/batch-coins' && method === 'POST') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleAdminUsersBatchCoins(request, env, user);
+    }
+    if (path === '/admin/users/batch-status' && method === 'POST') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleAdminUsersBatchStatus(request, env, user);
+    }
+    const adminUserCoins = path.match(/^\/admin\/users\/([^/]+)\/coins$/);
+    if (adminUserCoins && method === 'POST') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleAdminUserCoins(request, env, user, decodeURIComponent(adminUserCoins[1]));
+    }
+    const adminUserStatus = path.match(/^\/admin\/users\/([^/]+)\/status$/);
+    if (adminUserStatus && method === 'POST') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleAdminUserStatus(request, env, user, decodeURIComponent(adminUserStatus[1]));
+    }
+    const adminResetPwd = path.match(/^\/admin\/users\/([^/]+)\/reset-password$/);
+    if (adminResetPwd && method === 'POST') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleAdminResetPassword(request, env, user, decodeURIComponent(adminResetPwd[1]));
+    }
+
+    if (path === '/admin/stats' && method === 'GET') {
+      const user = await getSessionUser(env, request);
+      if (!user || user.role !== 'admin') return fail('无权限', 403);
+      const start = url.searchParams.get('start') || undefined;
+      const end = url.searchParams.get('end') || undefined;
+      return await handleAdminStats(env, start, end);
+    }
+
+    if (path === '/admin/model-providers' && method === 'GET') {
+      const user = await getSessionUser(env, request);
+      if (!user || user.role !== 'admin') return fail('无权限', 403);
+      return await handleModelProviders(env);
+    }
+    if (path === '/admin/model-providers' && method === 'POST') {
+      const user = await getSessionUser(env, request);
+      if (!user || user.role !== 'admin') return fail('无权限', 403);
+      return await handleModelProviderCreate(request, env);
+    }
+    if (path === '/admin/model-providers/import' && method === 'POST') {
+      const user = await getSessionUser(env, request);
+      if (!user || user.role !== 'admin') return fail('无权限', 403);
+      return await handleModelProviderImport(request, env);
+    }
+    const mpMatch = path.match(/^\/admin\/model-providers\/([^/]+)$/);
+    if (mpMatch && method === 'PATCH') {
+      const user = await getSessionUser(env, request);
+      if (!user || user.role !== 'admin') return fail('无权限', 403);
+      return await handleModelProviderUpdate(request, env, decodeURIComponent(mpMatch[1]));
+    }
+    if (mpMatch && method === 'DELETE') {
+      const user = await getSessionUser(env, request);
+      if (!user || user.role !== 'admin') return fail('无权限', 403);
+      return await handleModelProviderDelete(env, decodeURIComponent(mpMatch[1]));
+    }
+    const mpActivate = path.match(/^\/admin\/model-providers\/([^/]+)\/activate$/);
+    if (mpActivate && method === 'POST') {
+      const user = await getSessionUser(env, request);
+      if (!user || user.role !== 'admin') return fail('无权限', 403);
+      return await handleModelProviderActivate(env, decodeURIComponent(mpActivate[1]));
+    }
+    const mpTest = path.match(/^\/admin\/model-providers\/([^/]+)\/test$/);
+    if (mpTest && method === 'POST') {
+      const user = await getSessionUser(env, request);
+      if (!user || user.role !== 'admin') return fail('无权限', 403);
+      return await handleModelProviderTest(request, env, decodeURIComponent(mpTest[1]));
+    }
+
+    // 配置自检：只返回「有没有配」，不返回任何密钥内容
+    if (path === '/admin/env' && method === 'GET') {
+      const user = await getSessionUser(env, request);
+      if (!user || user.role !== 'admin') return fail('无权限', 403);
+      let host = '';
+      try {
+        host = env.CHAT_BASE_URL ? new URL(String(env.CHAT_BASE_URL)).host : '';
+      } catch {
+        host = '地址格式不对';
+      }
+      return json({
+        baseUrl: Boolean(env.CHAT_BASE_URL),
+        apiKey: Boolean(env.CHAT_API_KEY),
+        modelBasic: env.CHAT_MODEL_BASIC || '',
+        modelSuper: env.CHAT_MODEL_SUPER || '',
+        host,
+        dailyLimit: Number(env.DAILY_LIMIT || 30),
+      });
+    }
+
+    return fail('接口不存在', 404);
+  } catch (err) {
+    return fail(err instanceof Error ? err.message : '服务器错误', 500);
+  }
+};
