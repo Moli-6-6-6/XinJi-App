@@ -3024,7 +3024,7 @@ const AdminPage: React.FC = () => {
                       </span>
                     </div>
                     <div className="text-[11px] text-muted-foreground mt-0.5 truncate">
-                      作者：官方
+                      作者：{c.isOfficial ? '官方' : c.authorName || '未署名'}
                     </div>
                   </div>
                   <div className="flex gap-1.5 flex-shrink-0 items-center">

@@ -714,6 +714,8 @@ const rowToCharacter = (r: any) => ({
   followersCount: Number(r.followers_count || 0),
   authorId: r.author_id,
   authorName: r.author_name || undefined,
+  // 官方角色 = 作者账号是管理员；用户角色保留其昵称
+  isOfficial: r.author_role === 'admin',
   showSummary: Boolean(r.show_summary),
   showPersonality: Boolean(r.show_personality),
   showAppearance: Boolean(r.show_appearance),
@@ -824,18 +826,18 @@ async function updateCharacterRow(env: any, c: any) {
 
 async function handleCharacterList(env: any, user: any, url: URL) {
   const scope = url.searchParams.get('scope') || 'public';
-  let sql = 'SELECT * FROM characters';
+  let sql = 'SELECT c.*, u.role AS author_role FROM characters c LEFT JOIN users u ON u.id = c.author_id';
   const args: any[] = [];
   if (scope === 'all') {
     if (!user || user.role !== 'admin') return fail('无权限', 403);
   } else if (scope === 'mine') {
     if (!user) return fail('请先登录', 401);
-    sql += ' WHERE author_id = ?1';
+    sql += ' WHERE c.author_id = ?1';
     args.push(user.id);
   } else {
-    sql += " WHERE visibility = 'public' AND status = 'active'";
+    sql += " WHERE c.visibility = 'public' AND c.status = 'active'";
   }
-  sql += ' ORDER BY created_at DESC LIMIT 500';
+  sql += ' ORDER BY c.created_at DESC LIMIT 500';
   const res: any = await env.DB.prepare(sql).bind(...args).all();
   // 展示叠加：只影响前台显示，不改真实字段
   const boostRes: any = await env.DB.prepare('SELECT * FROM character_boost')
@@ -3146,7 +3148,9 @@ export const onRequest = async (ctx: any): Promise<Response> => {
       const cid = decodeURIComponent(charMatch[1]);
       const user = await getSessionUser(env, request);
       if (method === 'GET') {
-        const row: any = await env.DB.prepare('SELECT * FROM characters WHERE id = ?1').bind(cid).first();
+        const row: any = await env.DB.prepare(
+          'SELECT c.*, u.role AS author_role FROM characters c LEFT JOIN users u ON u.id = c.author_id WHERE c.id = ?1',
+        ).bind(cid).first();
         if (!row) return fail('角色不存在', 404);
         const isPublic = row.visibility === 'public' && row.status === 'active';
         const isOwner = user && String(row.author_id) === String(user.id);

@@ -407,7 +407,7 @@ const DiscoverPage: React.FC = () => {
                       }}
                     />
                   )}
-                  {char.authorName === '官方' && (
+                  {char.isOfficial && (
                     <span className="absolute top-2 right-2 z-10 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
                       官方
                     </span>

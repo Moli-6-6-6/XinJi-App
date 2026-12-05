@@ -238,7 +238,7 @@ const CharacterEditPage = () => {
     >
       {/* 顶部栏（滚动时贴住安全区，不钻到状态栏下面） */}
       <header
-        className="sticky top-0 z-20 flex min-h-14 items-center bg-[#f2f3f5]/95 px-4 backdrop-blur"
+        className="sticky top-0 z-20 flex min-h-14 items-center bg-[#f2f3f5] px-4"
         style={{ paddingTop: 'var(--safe-top, 0px)' }}
       >
         <button
