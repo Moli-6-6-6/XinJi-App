@@ -69,7 +69,7 @@ const compareVersion = (a: string, b: string) => {
 
 /** 版本更新检测：仅在原生 App 内生效 */
 const VersionCheck = () => {
-  const [update, setUpdate] = useState<{ current: string; latest: string; downloadUrl: string } | null>(null);
+  const [update, setUpdate] = useState<{ current: string; latest: string; downloadUrl: string; notes?: string } | null>(null);
 
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
@@ -93,6 +93,7 @@ const VersionCheck = () => {
               typeof data?.download_url === 'string' && data.download_url
                 ? data.download_url
                 : DEFAULT_DOWNLOAD_URL,
+            notes: typeof data?.notes === 'string' ? data.notes : '',
           });
         }
       } catch {
@@ -117,6 +118,11 @@ const VersionCheck = () => {
           <br />
           请下载最新版本以获得更好的体验。
         </p>
+        {update.notes ? (
+          <p className="mt-2 rounded-xl bg-gray-50 px-3 py-2 text-left text-[11px] leading-5 text-gray-500 dark:bg-gray-700/60 dark:text-gray-300">
+            {update.notes}
+          </p>
+        ) : null}
         <div className="mt-5 flex gap-3">
           <button
             onClick={() => setUpdate(null)}

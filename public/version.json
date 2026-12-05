@@ -1,4 +1,5 @@
 {
-  "version": "1.0.8",
-  "download_url": "https://github.com/Moli-6-6-6/XinJi-App/releases/download/v1.0.8/app-release.apk"
+  "version": "1.0.9",
+  "download_url": "https://github.com/Moli-6-6-6/XinJi-App/releases/download/v1.0.9/app-release.apk",
+  "notes": "1. 修复状态栏黑边/白边，内容真正铺满全屏\n2. 修复首次安装后打开提示「网页无法打开」\n3. 启动失败会自动重试，不用再手动划掉重开"
 }
