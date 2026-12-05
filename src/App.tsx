@@ -150,6 +150,7 @@ const App = () => {
     const apply = async () => {
       const isDark = root.classList.contains('dark');
       try {
+        await StatusBar.setOverlaysWebView({ overlay: true });
         if (isDark) {
           await StatusBar.setStyle({ style: Style.Light });
           await StatusBar.setBackgroundColor({ color: '#000000' });
@@ -172,6 +173,20 @@ const App = () => {
       cancelled = true;
       observer.disconnect();
     };
+  }, []);
+
+  // 原生端每次启动给页面 URL 追加时间戳，强制 WebView 跳过旧网页缓存
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    try {
+      const url = new URL(window.location.href);
+      if (!url.searchParams.has('t')) {
+        url.searchParams.set('t', String(Date.now()));
+        window.location.replace(url.toString());
+      }
+    } catch {
+      // URL 解析失败时忽略
+    }
   }, []);
 
   useEffect(() => {
