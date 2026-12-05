@@ -1,5 +1,7 @@
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { App as CapacitorApp } from '@capacitor/app';
+import { Capacitor } from '@capacitor/core';
 import { Skeleton } from './components/ui/skeleton';
 import { useAuth } from './contexts/AuthContext';
 import BottomNav from './components/BottomNav';
@@ -49,6 +51,90 @@ const RequireAuth = ({ children }: { children: ReactNode }) => {
   return <>{children}</>;
 };
 
+const DEFAULT_DOWNLOAD_URL = 'https://xinjigongming.xjgm.workers.dev';
+
+/** 语义化版本比较：a > b 返回 1，a < b 返回 -1，相等返回 0 */
+const compareVersion = (a: string, b: string) => {
+  const pa = a.split(/[.-]/).map((n) => parseInt(n, 10) || 0);
+  const pb = b.split(/[.-]/).map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i += 1) {
+    const x = pa[i] ?? 0;
+    const y = pb[i] ?? 0;
+    if (x !== y) return x > y ? 1 : -1;
+  }
+  return 0;
+};
+
+/** 版本更新检测：仅在原生 App 内生效 */
+const VersionCheck = () => {
+  const [update, setUpdate] = useState<{ current: string; latest: string; downloadUrl: string } | null>(null);
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    let cancelled = false;
+
+    const check = async () => {
+      try {
+        const [info, res] = await Promise.all([
+          CapacitorApp.getInfo(),
+          fetch('/version.json', { cache: 'no-store' }),
+        ]);
+        if (!res.ok) return;
+        const data = await res.json();
+        const latest = String(data?.version ?? '').trim();
+        if (!latest) return;
+        if (compareVersion(latest, info.version) > 0 && !cancelled) {
+          setUpdate({
+            current: info.version,
+            latest,
+            downloadUrl:
+              typeof data?.download_url === 'string' && data.download_url
+                ? data.download_url
+                : DEFAULT_DOWNLOAD_URL,
+          });
+        }
+      } catch {
+        // 拉取失败时静默忽略，不打扰用户
+      }
+    };
+
+    void check();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  if (!update) return null;
+
+  return (
+    <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/50 px-6">
+      <div className="w-full max-w-sm rounded-3xl bg-white p-6 shadow-xl dark:bg-gray-800">
+        <h3 className="text-center text-base font-bold text-gray-900 dark:text-gray-100">发现新版本</h3>
+        <p className="mt-3 text-center text-xs leading-6 text-gray-500 dark:text-gray-400">
+          当前版本 {update.current}，最新版本 {update.latest}
+          <br />
+          请下载最新版本以获得更好的体验。
+        </p>
+        <div className="mt-5 flex gap-3">
+          <button
+            onClick={() => setUpdate(null)}
+            className="h-11 flex-1 rounded-full bg-gray-100 text-sm font-medium text-gray-600 active:scale-[0.98] dark:bg-gray-700 dark:text-gray-200"
+          >
+            暂不更新
+          </button>
+          <button
+            onClick={() => window.open(update.downloadUrl, '_blank', 'noopener,noreferrer')}
+            className="h-11 flex-1 rounded-full bg-gray-900 text-sm font-medium text-white active:scale-[0.98] dark:bg-gray-100 dark:text-gray-900"
+          >
+            去下载
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 const App = () => {
   const navigate = useNavigate();
   const location = useLocation();
@@ -62,6 +148,7 @@ const App = () => {
 
   return (
     <>
+      <VersionCheck />
       <AdminAlert />
       <UserNoticeGate />
       <Routes>
