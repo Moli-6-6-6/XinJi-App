@@ -157,6 +157,14 @@ const App = () => {
       const isDark = root.classList.contains('dark');
       try {
         await StatusBar.setOverlaysWebView({ overlay: true });
+        // 把原生状态栏高度写进 CSS 变量：Android WebView 不认 env(safe-area-inset-top)，
+        // 页面靠 --safe-top 做内容避让（聊天页、顶部卡片都依赖它）
+        try {
+          const info = await StatusBar.getInfo();
+          root.style.setProperty('--safe-top', `${info.height}px`);
+        } catch {
+          // 拿不到高度就保持上次的值
+        }
         // Style.Dark = 浅色文字（深色背景）；Style.Light = 深色文字（浅色背景）
         if (isDark) {
           await StatusBar.setStyle({ style: Style.Dark });

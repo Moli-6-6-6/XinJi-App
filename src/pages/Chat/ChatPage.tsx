@@ -1456,7 +1456,7 @@ const ChatPage: React.FC = () => {
           isCollapsed ? 'opacity-0 pointer-events-none' : ''
         }`}
         style={{
-          paddingTop: 'calc(16px + var(--safe-top, 0px))',
+          paddingTop: 'calc(16px + var(--safe-top, env(safe-area-inset-top, 0px)))',
           paddingBottom: '16px',
         }}
       >
