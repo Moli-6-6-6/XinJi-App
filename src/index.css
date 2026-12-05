@@ -20,6 +20,12 @@ body {
   padding-bottom: var(--safe-bottom, env(safe-area-inset-bottom));
 }
 
+/* 粘性顶栏滚动时贴住状态栏下沿，避免标题被状态栏压住。
+   原生端 --safe-top 有值；浏览器端为 0，等于保持 top:0。 */
+.sticky.top-0 {
+  top: var(--safe-top, 0px);
+}
+
 /* 全局暗黑模式基础色 */
 html.dark,
 html.dark body,

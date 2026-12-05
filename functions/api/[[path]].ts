@@ -186,15 +186,15 @@ async function handleRegister(request: Request, env: any) {
   await env.DB.prepare(
     'INSERT INTO users (id, short_id, nickname, password_hash, salt, role, coins, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)',
   )
-    .bind(id, shortId, nickname, hash, salt, 'user', 50, new Date().toISOString())
+    .bind(id, shortId, nickname, hash, salt, 'user', 100, new Date().toISOString())
     .run();
-  // 注册赠送 50 币，写进收支明细，别让用户觉得余额来路不明
-  await logCoins(env, id, 50, 50, 'gift', '新用户注册赠送');
+  // 注册赠送 100 币，写进收支明细，别让用户觉得余额来路不明
+  await logCoins(env, id, 100, 100, 'gift', '新用户注册赠送');
   await env.DB.prepare('UPDATE invite_codes SET used_by=?1 WHERE code=?2').bind(id, code).run();
   await notifyAdmin(env, '新用户注册', `昵称：${nickname}\n短ID：${shortId}`, 3);
 
   const token = await createSession(env, id);
-  return json({ user: { id, shortId, nickname, role: 'user', coins: 50 } }, 200, {
+  return json({ user: { id, shortId, nickname, role: 'user', coins: 100 } }, 200, {
     'Set-Cookie': sessionCookie(token, SESSION_MS / 1000),
   });
 }

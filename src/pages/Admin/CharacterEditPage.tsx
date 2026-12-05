@@ -232,9 +232,15 @@ const CharacterEditPage = () => {
   }, [summary, settingText, personality, appearance, background, opening]);
 
   return (
-    <div className="min-h-screen bg-[#f2f3f5]">
-      {/* 顶部栏 */}
-      <header className="sticky top-0 z-20 flex h-14 items-center bg-[#f2f3f5]/95 px-4 backdrop-blur">
+    <div
+      className="min-h-screen bg-[#f2f3f5]"
+      style={{ marginTop: 'calc(var(--safe-top, 0px) * -1)' }}
+    >
+      {/* 顶部栏（滚动时贴住安全区，不钻到状态栏下面） */}
+      <header
+        className="sticky top-0 z-20 flex min-h-14 items-center bg-[#f2f3f5]/95 px-4 backdrop-blur"
+        style={{ paddingTop: 'var(--safe-top, 0px)' }}
+      >
         <button
           onClick={() => navigate(-1)}
           aria-label="返回"

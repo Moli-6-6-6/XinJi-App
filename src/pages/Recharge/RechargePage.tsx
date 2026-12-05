@@ -193,7 +193,7 @@ const RechargePage: React.FC = () => {
           <p className="mt-1 text-4xl font-bold text-amber-500">{balance.toLocaleString()}</p>
           <p className="mt-2 inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
             <Gift className="h-3 w-3" />
-            新用户注册赠送 50 币
+            新用户注册赠送 100 币
           </p>
           <p className="mt-3 text-[11px] leading-relaxed text-gray-700 dark:text-gray-300">
             1 元 = {COINS_PER_YUAN} 共鸣币 · 普通模式 2 币/次 · 超级模式 3 币/次

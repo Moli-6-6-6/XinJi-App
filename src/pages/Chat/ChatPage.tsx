@@ -797,7 +797,7 @@ const ChatPage: React.FC = () => {
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
       if (msg.includes('Failed to fetch') || msg.includes('NetworkError') || msg.includes('CORS')) {
-        throw new Error(`网络错误：无法连接到接口地址，可能是跨域（CORS）限制或地址不可达。错误信息：${msg || '未知网络错误'}`);
+        throw new Error('网络不太稳定，请检查网络后重试');
       }
       if (msg.includes('timeout') || msg.includes('超时')) {
         throw new Error('请求超时，请检查网络或稍后重试');
@@ -1319,15 +1319,17 @@ const ChatPage: React.FC = () => {
       if (!deductThinkingFee(character.name, MODE_COST[chatMode])) {
         // 余额已由服务端结算，这里只做提示
       }
-    } catch {
-      const fallback = `（${suggestion}）${originalContent}`;
+    } catch (err) {
+      // 改写失败：不向用户暴露真实原因（接口/额度/网络），保持原文并给一句中性提示。
+      // 目前后台还没有反馈上报接口，先留在控制台，等接口就绪后再接。
+      console.warn('[rewrite failed]', err);
       setMessages((prev) => {
         const next = [...prev];
-        next[targetIndex] = { ...next[targetIndex], content: fallback };
+        next[targetIndex] = { ...next[targetIndex], content: originalContent };
         saveMessagesToStorage(characterId, next);
         return next;
       });
-      toast.info('API 不可用，已做简易改写');
+      toast.info('这次没改成功，请稍后再试');
     } finally {
       setIsTyping(false);
       setRewriteMsgId(null);

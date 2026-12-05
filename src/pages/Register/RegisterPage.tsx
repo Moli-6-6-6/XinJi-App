@@ -48,7 +48,7 @@ export default function RegisterPage() {
         return;
       }
       toast.success(
-        `注册成功，赠送 50 共鸣币${data?.user?.shortId ? `，你的 ID 是 ${data.user.shortId}` : ''}`,
+        `注册成功，赠送 100 共鸣币${data?.user?.shortId ? `，你的 ID 是 ${data.user.shortId}` : ''}`,
       );
       navigate('/login');
     } catch {
@@ -100,7 +100,7 @@ export default function RegisterPage() {
         <p className="mt-3 text-sm text-gray-500">加入心迹共鸣，遇见你的专属角色</p>
         <div className="mb-8 mt-3 inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-2.5 py-1 text-[11px] font-medium text-amber-700">
           <Gift className="h-3.5 w-3.5" />
-          注册即赠 50 共鸣币
+          注册即赠 100 共鸣币
         </div>
 
         <form className="space-y-4" onSubmit={handleRegister}>
