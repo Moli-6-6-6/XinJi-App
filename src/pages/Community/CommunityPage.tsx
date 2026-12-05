@@ -391,7 +391,7 @@ const CommunityPage: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-gray-50 pb-24 dark:bg-gray-900">
-      <header className="sticky top-0 z-20 flex items-center justify-between bg-white/90 px-4 py-3 backdrop-blur dark:bg-gray-900/90">
+      <header className="sticky top-0 z-20 flex items-center justify-between bg-white px-4 py-3 dark:bg-gray-900">
         <div className="flex items-center gap-2">
           <Megaphone className="h-5 w-5 text-rose-500" />
           <h1 className="text-base font-bold text-gray-900 dark:text-gray-100">官方社区</h1>
