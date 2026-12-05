@@ -12,10 +12,12 @@ html, body, #root {
   color: hsl(222 47% 11%);
 }
 
-/* 全面屏安全区适配：避免内容被挖孔屏 / 手势条遮挡 */
+/* 全面屏安全区适配：避免内容被挖孔屏 / 手势条遮挡
+   Android WebView 不认 env(safe-area-inset-*)，所以优先用 JS 注入的高度（--safe-top），
+   浏览器 / iOS 再回退到 env()。背景仍然铺满，只有内容被推下来。 */
 body {
-  padding-top: env(safe-area-inset-top);
-  padding-bottom: env(safe-area-inset-bottom);
+  padding-top: var(--safe-top, env(safe-area-inset-top));
+  padding-bottom: var(--safe-bottom, env(safe-area-inset-bottom));
 }
 
 /* 全局暗黑模式基础色 */

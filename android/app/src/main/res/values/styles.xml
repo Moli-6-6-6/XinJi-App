@@ -12,14 +12,17 @@
     <style name="AppTheme.NoActionBar" parent="Theme.AppCompat.DayNight.NoActionBar">
         <item name="windowActionBar">false</item>
         <item name="windowNoTitle">true</item>
-        <item name="android:background">@null</item>
-        <item name="android:windowTranslucentStatus">true</item>
+        <!-- 窗口底色：WebView 没覆盖到的地方（状态栏那条）必须是深色，否则会露白 -->
+        <item name="android:windowBackground">#0A0A0A</item>
         <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+        <!-- 透明系统栏；不要再用已废弃的 windowTranslucentStatus，它在部分 ROM 上会渲染出一条白底 -->
         <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
 
 
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
         <item name="android:background">@drawable/splash</item>
+        <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>
     </style>
 </resources>

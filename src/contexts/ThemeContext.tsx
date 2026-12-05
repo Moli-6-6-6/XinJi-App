@@ -34,10 +34,20 @@ export const ThemeProvider = ({ children }: { children: ReactNode }) => {
 
   // 同步原生状态栏样式：Style.Light = 浅色文字（深色背景），Style.Dark = 深色文字（浅色背景）
   useEffect(() => {
+    // 同步状态栏 / 浏览器地址栏底色：PWA 读 theme-color，原生壳读 StatusBar 插件
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', theme === 'dark' ? '#0a0a0a' : '#ffffff');
+
     if (!Capacitor.isNativePlatform()) return;
 
     const applyStatusBar = async () => {
       try {
+        // 让 WebView 铺到状态栏下面（沉浸式）；Android 15+ 系统强制 edge-to-edge，这里只是兜底
+        await StatusBar.setOverlaysWebView({ overlay: true });
+        // Android WebView 不认 env(safe-area-inset-top)，取原生状态栏高度注入 CSS 变量，
+        // 让内容避开状态栏，背景仍然铺到状态栏底下
+        const info = await StatusBar.getInfo();
+        document.documentElement.style.setProperty('--safe-top', `${info.height}px`);
         if (theme === 'dark') {
           await StatusBar.setStyle({ style: Style.Light });
           await StatusBar.setBackgroundColor({ color: '#000000' });
