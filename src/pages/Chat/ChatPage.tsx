@@ -40,7 +40,7 @@ import { getCurrentApiConfig } from '@client/src/utils/api-config';
 
 // App 下载地址：每次发版后，把 URL 里的 tag（如 v1.0.0）改成新版本 tag 即可
 // 格式：https://github.com/<你的用户名>/<你的仓库名>/releases/download/<tag>/app-release.apk
-const APK_DOWNLOAD_URL = "https://github.com/Moli-6-6-6/XinJi-App/releases/download/v1.0.2/app-release.apk";
+const APK_DOWNLOAD_URL = "https://xinjigongming.xjgm.workers.dev";
 
 const MODE_COST: Record<'basic' | 'thinking', number> = { basic: 2, thinking: 3 };
 
