@@ -1,12 +1,14 @@
 import React, { useState } from 'react';
-import { Info, ChevronRight, X } from 'lucide-react';
+import { Info, ChevronRight, X, Download } from 'lucide-react';
+
+const APK_DOWNLOAD_URL =
+  'https://github.com/Moli-6-6-6/XinJi-App/releases/latest/download/app-release.apk';
 
 const GUIDE_ITEMS = [
-  '目前只支持安卓用户下载到手机使用。',
-  '苹果用户暂没有对应的安装包提供。',
-  '苹果用户可以使用 Safari 浏览器打开本网页，点击底部分享按钮选择“添加到主屏幕”。',
-  '也可以下载 Edge 浏览器，将本网页安装到手机上。',
-  '添加到桌面后，使用效果和原生 APP 的界面是一样的。',
+  '安卓用户：点击下方「安卓下载」按钮下载安装包（.apk），下载完成后按提示安装即可。',
+  '苹果用户：暂未提供安装包，可使用 Safari 浏览器打开本网页，点击底部分享按钮，选择「添加到主屏幕」。',
+  '也可以使用 Edge 浏览器打开本网页，在右上角菜单中点击「安装应用」或「添加到主屏幕」。',
+  '安装到手机桌面后，使用效果和原生 APP 的界面是一样的。',
 ];
 
 /**
@@ -61,9 +63,19 @@ const InstallApp: React.FC = () => {
               ))}
             </ul>
 
+            <a
+              href={APK_DOWNLOAD_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="mt-5 flex h-11 w-full items-center justify-center gap-2 rounded-full bg-gray-900 text-sm font-medium text-white active:scale-[0.98] dark:bg-gray-100 dark:text-gray-900"
+            >
+              <Download className="h-4 w-4" />
+              安卓下载
+            </a>
+
             <button
               onClick={() => setShowGuide(false)}
-              className="mt-5 h-11 w-full rounded-full bg-gray-900 text-sm font-medium text-white active:scale-[0.98] dark:bg-gray-100 dark:text-gray-900"
+              className="mt-2 h-11 w-full rounded-full bg-gray-100 text-sm font-medium text-gray-600 active:scale-[0.98] dark:bg-gray-700 dark:text-gray-200"
             >
               我知道了
             </button>

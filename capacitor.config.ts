@@ -13,6 +13,7 @@ const config: CapacitorConfig = {
     StatusBar: {
       overlaysWebView: true, // 开启全屏沉浸式
       style: 'DARK', // 默认深色文字（适配默认浅色主题）
+      backgroundColor: '#000000',
     },
   },
 };

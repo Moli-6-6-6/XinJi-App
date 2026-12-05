@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
+import { StatusBar, Style } from '@capacitor/status-bar';
 import { Skeleton } from './components/ui/skeleton';
 import { useAuth } from './contexts/AuthContext';
 import BottomNav from './components/BottomNav';
@@ -138,6 +139,40 @@ const VersionCheck = () => {
 const App = () => {
   const navigate = useNavigate();
   const location = useLocation();
+
+  // 跟随主题动态切换原生状态栏：深色主题用浅色文字，浅色主题用深色文字
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+
+    const root = document.documentElement;
+    let cancelled = false;
+
+    const apply = async () => {
+      const isDark = root.classList.contains('dark');
+      try {
+        if (isDark) {
+          await StatusBar.setStyle({ style: Style.Light });
+          await StatusBar.setBackgroundColor({ color: '#000000' });
+        } else {
+          await StatusBar.setStyle({ style: Style.Dark });
+          await StatusBar.setBackgroundColor({ color: '#ffffff' });
+        }
+      } catch {
+        // 插件不可用时静默忽略
+      }
+    };
+
+    void apply();
+    const observer = new MutationObserver(() => {
+      if (!cancelled) void apply();
+    });
+    observer.observe(root, { attributes: true, attributeFilter: ['class'] });
+
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+    };
+  }, []);
 
   useEffect(() => {
     const invite = new URLSearchParams(location.search).get('invite');
