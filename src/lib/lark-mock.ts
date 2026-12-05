@@ -2,6 +2,8 @@
 // 只实现项目里实际用到的函数
 
 /** 简单 logger 替代 */
+import { appUrl } from './app-url';
+
 export const logger = {
   info: (...args: unknown[]) => console.log('[info]', ...args),
   warn: (...args: unknown[]) => console.warn('[warn]', ...args),
@@ -59,11 +61,9 @@ export async function showConfirm(message: string): Promise<boolean> {
   return Promise.resolve(Boolean(window.confirm(message)));
 }
 
-/** 解析分享 URL —— 直接拼成当前域名 */
+/** 解析分享 URL —— 固定用正式域名，避免在 APK / 预览域名里复制出错误链接 */
 export function resolveAppUrl(path: string): string {
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:5173';
-  const cleanPath = path.startsWith('/') ? path : '/' + path;
-  return `${origin}${cleanPath}`;
+  return appUrl(path);
 }
 
 /** 本地文件存储（mock） */

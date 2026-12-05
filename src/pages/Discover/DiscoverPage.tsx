@@ -6,6 +6,7 @@ import { Skeleton } from '@client/src/components/ui/skeleton';
 import MarqueeBanner from '@client/src/components/MarqueeBanner';
 import { characterApi, extractErrorMessage } from '@client/src/api/index';
 import type { Character } from '@shared/api.interface';
+import { appUrl } from '@client/src/lib/app-url';
 import { GENRE, ORIENTATION, PERSONALITY_APPEARANCE, WORLDVIEW } from '@/constants/tags';
 
 const DEFAULT_FROM = 'hsl(0, 0%, 50%)';
@@ -218,7 +219,7 @@ const DiscoverPage: React.FC = () => {
   };
 
   // 分享链接：站点根路径 + from=share 用于访客统计，不带 code
-  const shareLink = `${window.location.origin}/?from=share`;
+  const shareLink = appUrl('/?from=share');
 
   const handleCopyShareLink = async (): Promise<void> => {
     // 剪贴板 API 必须在点击事件里同步发起，避免 iOS Safari 拒绝

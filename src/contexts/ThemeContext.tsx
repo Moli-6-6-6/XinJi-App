@@ -48,11 +48,14 @@ export const ThemeProvider = ({ children }: { children: ReactNode }) => {
         // 让内容避开状态栏，背景仍然铺到状态栏底下
         const info = await StatusBar.getInfo();
         document.documentElement.style.setProperty('--safe-top', `${info.height}px`);
+        // 注意：Capacitor 的 Style 命名和直觉相反
+        // Style.Dark  = 深色背景用的「浅色文字」
+        // Style.Light = 浅色背景用的「深色文字」
         if (theme === 'dark') {
-          await StatusBar.setStyle({ style: Style.Light });
+          await StatusBar.setStyle({ style: Style.Dark });
           await StatusBar.setBackgroundColor({ color: '#000000' });
         } else {
-          await StatusBar.setStyle({ style: Style.Dark });
+          await StatusBar.setStyle({ style: Style.Light });
           await StatusBar.setBackgroundColor({ color: '#ffffff' });
         }
       } catch {

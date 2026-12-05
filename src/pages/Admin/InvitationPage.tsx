@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+import { appUrl } from '@client/src/lib/app-url';
 
 interface Invitation {
   id: string;
@@ -99,7 +100,7 @@ export default function InvitationPage() {
                 <button
                   type="button"
                   onClick={() =>
-                    void copyText(`${window.location.origin}/register?invite=${invitation.code}`)
+                    void copyText(appUrl(`/register?invite=${invitation.code}`))
                   }
                   className="flex-1 rounded-lg bg-red-700 px-2 py-2.5 text-xs font-medium text-white transition hover:bg-red-800"
                 >

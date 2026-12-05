@@ -157,11 +157,12 @@ const App = () => {
       const isDark = root.classList.contains('dark');
       try {
         await StatusBar.setOverlaysWebView({ overlay: true });
+        // Style.Dark = 浅色文字（深色背景）；Style.Light = 深色文字（浅色背景）
         if (isDark) {
-          await StatusBar.setStyle({ style: Style.Light });
+          await StatusBar.setStyle({ style: Style.Dark });
           await StatusBar.setBackgroundColor({ color: '#000000' });
         } else {
-          await StatusBar.setStyle({ style: Style.Dark });
+          await StatusBar.setStyle({ style: Style.Light });
           await StatusBar.setBackgroundColor({ color: '#ffffff' });
         }
       } catch {

@@ -34,6 +34,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { getDataloom } from '@client/src/lib/lark-mock';
+import { appUrl } from '@client/src/lib/app-url';
 import { getDefaultBucketId } from '@client/src/lib/lark-mock';
 import { logger } from '@client/src/lib/lark-mock';
 import { showConfirm } from '@client/src/lib/lark-mock';
@@ -784,7 +785,7 @@ const AdminPage: React.FC = () => {
   };
 
   const buildInviteLink = (code: string): string => {
-    return `${window.location.origin}/register?invite=${code}`;
+    return appUrl(`/register?invite=${code}`);
   };
 
   const loadBanner = useCallback(async () => {

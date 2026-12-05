@@ -11,7 +11,6 @@ import {
   Sparkles,
   MessageSquare,
   Copy,
-  Download,
   RefreshCw,
   Edit3,
   RotateCcw,
@@ -37,10 +36,6 @@ import {
 } from '@client/src/utils/char-stats';
 import { deductThinkingFee, readBalance } from '@client/src/hooks/use-recharge';
 import { getCurrentApiConfig } from '@client/src/utils/api-config';
-
-// App 下载地址：每次发版后，把 URL 里的 tag（如 v1.0.0）改成新版本 tag 即可
-// 格式：https://github.com/<你的用户名>/<你的仓库名>/releases/download/<tag>/app-release.apk
-const APK_DOWNLOAD_URL = "https://github.com/Moli-6-6-6/XinJi-App/releases/download/v1.0.5/app-release.apk";
 
 const MODE_COST: Record<'basic' | 'thinking', number> = { basic: 2, thinking: 3 };
 
@@ -1461,7 +1456,7 @@ const ChatPage: React.FC = () => {
           isCollapsed ? 'opacity-0 pointer-events-none' : ''
         }`}
         style={{
-          paddingTop: '16px',
+          paddingTop: 'calc(16px + var(--safe-top, 0px))',
           paddingBottom: '16px',
         }}
       >
@@ -1744,19 +1739,6 @@ const ChatPage: React.FC = () => {
                 {isCollapsed ? '展开' : '收起'}
               </span>
             </button>
-
-            <a
-              href={APK_DOWNLOAD_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex flex-col items-center justify-center gap-0.5 px-1 py-1 text-white hover:opacity-80 transition-opacity"
-              aria-label="下载 App"
-            >
-              <Download className="w-5 h-5" />
-              <span className="text-[10px]" style={{ color: '#cccccc' }}>
-                下载
-              </span>
-            </a>
           </div>
         </div>
       </div>
