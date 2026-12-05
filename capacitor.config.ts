@@ -9,6 +9,12 @@ const config: CapacitorConfig = {
   server: {
     url: 'https://xinji-21e.pages.dev',
   },
+  plugins: {
+    StatusBar: {
+      overlaysWebView: true, // 开启全屏沉浸式
+      style: 'DARK', // 默认深色文字（适配默认浅色主题）
+    },
+  },
 };
 
 export default config;

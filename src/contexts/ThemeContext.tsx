@@ -1,4 +1,6 @@
 import { createContext, useContext, useEffect, useState, ReactNode } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { StatusBar, Style } from '@capacitor/status-bar';
 
 type Theme = 'light' | 'dark';
 
@@ -28,6 +30,27 @@ export const ThemeProvider = ({ children }: { children: ReactNode }) => {
     } catch {
       // ignore
     }
+  }, [theme]);
+
+  // 同步原生状态栏样式：Style.Light = 浅色文字（深色背景），Style.Dark = 深色文字（浅色背景）
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+
+    const applyStatusBar = async () => {
+      try {
+        if (theme === 'dark') {
+          await StatusBar.setStyle({ style: Style.Light });
+          await StatusBar.setBackgroundColor({ color: '#000000' });
+        } else {
+          await StatusBar.setStyle({ style: Style.Dark });
+          await StatusBar.setBackgroundColor({ color: '#ffffff' });
+        }
+      } catch {
+        // 插件不可用时忽略
+      }
+    };
+
+    void applyStatusBar();
   }, [theme]);
 
   const setTheme = (t: Theme) => setThemeState(t);
