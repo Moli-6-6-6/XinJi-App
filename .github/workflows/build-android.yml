@@ -5,6 +5,9 @@ on:
     tags:
       - 'v*'
 
+env:
+  GRADLE_OPTS: -Dorg.gradle.internal.repository.max.tentatives=6 -Dorg.gradle.internal.repository.initial.backoff=5000
+
 jobs:
   build-android:
     runs-on: ubuntu-latest
