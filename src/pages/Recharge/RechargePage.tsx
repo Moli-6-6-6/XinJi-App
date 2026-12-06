@@ -204,7 +204,7 @@ const RechargePage: React.FC = () => {
           >
             <span className="flex items-center gap-1.5">
               <Sparkles className="h-3.5 w-3.5" />
-              福利中心 · 每日签到抽奖
+              每日签到 · 抽奖赢币
             </span>
             <ChevronRight className="h-4 w-4" />
           </button>

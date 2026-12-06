@@ -2489,9 +2489,34 @@ async function handleCoinLogs(env: any, user: any, url: URL) {
   });
 }
 
-// ---------- 福利中心：签到 / 抽奖 ----------
-// 连续签到第 1~7 天的奖励，第 8 天重新从第 1 天循环
-const CHECK_IN_REWARDS = [10, 20, 30, 40, 50, 60, 100];
+// ---------- 每日签到：签到 / 抽奖 ----------
+// 每天签到随机获得 5~15 币
+const randomCheckInReward = () => Math.floor(Math.random() * 11) + 5;
+const AD_DAILY_LIMIT = 10;
+const AD_MIN_INTERVAL_MS = 60 * 1000;
+// 概率只存在服务端，前端不会拿到这些数值
+const AD_REWARD_RATES = [
+  { coins: 2, rate: 20 },
+  { coins: 3, rate: 20 },
+  { coins: 4, rate: 15 },
+  { coins: 5, rate: 15 },
+  { coins: 6, rate: 10 },
+  { coins: 7, rate: 8 },
+  { coins: 8, rate: 5 },
+  { coins: 9, rate: 5 },
+  { coins: 10, rate: 2 },
+];
+
+function randomAdReward(): number {
+  const total = AD_REWARD_RATES.reduce((sum, item) => sum + item.rate, 0);
+  let roll = Math.random() * total;
+  for (const item of AD_REWARD_RATES) {
+    roll -= item.rate;
+    if (roll < 0) return item.coins;
+  }
+  return AD_REWARD_RATES[AD_REWARD_RATES.length - 1].coins;
+}
+
 const WELFARE_COIN_DAYS = 30;
 const DEFAULT_LOTTERY_RATES: Record<string, number> = {
   '6': 28,
@@ -2561,8 +2586,8 @@ async function handleWelfareStatus(env: any, user: any) {
   // 断签后连续天数归零，重新从第 1 天开始
   const continuousDays =
     last && (last === today || last === yesterday) ? Number(stats?.continuous_days || 0) : 0;
-  const nextDay = todayChecked ? continuousDays : continuousDays + 1;
-  const nextReward = CHECK_IN_REWARDS[(Math.max(nextDay, 1) - 1) % CHECK_IN_REWARDS.length];
+  const adViewsToday =
+    String(stats?.last_ad_view_date || '') === today ? Number(stats?.daily_ad_views || 0) : 0;
 
   return json({
     balance: Number(me?.coins || 0),
@@ -2572,8 +2597,7 @@ async function handleWelfareStatus(env: any, user: any) {
     welfareCoins: Number(stats?.welfare_coins || 0),
     coinsExpireAt: stats?.coins_expire_at || null,
     lotteryChances: Number(stats?.lottery_chances || 0),
-    nextReward,
-    checkInRewards: CHECK_IN_REWARDS,
+    adViewsRemaining: Math.max(0, AD_DAILY_LIMIT - adViewsToday),
     rates: await getLotteryRates(env),
     recentCheckIns: (checkRows.results || []).map((r: any) => ({
       date: r.check_in_date,
@@ -2593,7 +2617,7 @@ async function handleWelfareCheckIn(env: any, user: any) {
   if (last === today) return fail('今天已经签到过了');
 
   const continuousDays = last === dayKey(1) ? Number(stats?.continuous_days || 0) + 1 : 1;
-  const reward = CHECK_IN_REWARDS[(continuousDays - 1) % CHECK_IN_REWARDS.length];
+  const reward = randomCheckInReward();
   const expireAt = dayKey(-WELFARE_COIN_DAYS);
   const now = new Date().toISOString();
 
@@ -2636,6 +2660,52 @@ async function handleWelfareCheckIn(env: any, user: any) {
     welfareCoins: Number(updated?.welfare_coins || 0),
     lotteryChances: Number(updated?.lottery_chances || 0),
     coinsExpireAt: expireAt,
+  });
+}
+
+async function handleAdReward(env: any, user: any) {
+  const stats: any = await getUserStats(env, user.id);
+  const today = dayKey();
+  const now = Date.now();
+  const nowIso = new Date(now).toISOString();
+  const lastAt = stats?.last_ad_view_at ? Date.parse(String(stats.last_ad_view_at)) : 0;
+
+  if (lastAt && now - lastAt <= AD_MIN_INTERVAL_MS) {
+    const waitSeconds = Math.ceil((AD_MIN_INTERVAL_MS - (now - lastAt)) / 1000) + 1;
+    return fail(`请 ${waitSeconds} 秒后再观看`, 429);
+  }
+
+  const viewsToday =
+    String(stats?.last_ad_view_date || '') === today ? Number(stats?.daily_ad_views || 0) : 0;
+  if (viewsToday >= AD_DAILY_LIMIT) return fail('今日观看次数已用完', 429);
+
+  const reward = randomAdReward();
+  // 次数与间隔都在同一条条件更新里校验，防止并发重复领取
+  const upd: any = await env.DB.prepare(
+    `UPDATE user_stats SET
+      daily_ad_views = CASE WHEN last_ad_view_date = ?1 THEN daily_ad_views + 1 ELSE 1 END,
+      last_ad_view_date = ?1,
+      last_ad_view_at = ?2,
+      welfare_coins = welfare_coins + ?3,
+      updated_at = ?2
+    WHERE user_id = ?4
+      AND (last_ad_view_at IS NULL OR last_ad_view_at < ?5)
+      AND (last_ad_view_date IS NULL OR last_ad_view_date != ?1 OR daily_ad_views < ?6)`,
+  )
+    .bind(today, nowIso, reward, user.id, new Date(now - AD_MIN_INTERVAL_MS).toISOString(), AD_DAILY_LIMIT)
+    .run();
+  if (!upd?.meta?.changes) return fail('请求过于频繁或今日次数已用完', 429);
+
+  await env.DB.prepare('UPDATE users SET coins = coins + ?1 WHERE id = ?2').bind(reward, user.id).run();
+  const me: any = await env.DB.prepare('SELECT coins FROM users WHERE id = ?1').bind(user.id).first();
+  await logCoins(env, user.id, reward, Number(me?.coins || 0), 'ad', '观看激励视频奖励');
+
+  return json({
+    ok: true,
+    reward,
+    balance: Number(me?.coins || 0),
+    welfareCoins: Number(stats?.welfare_coins || 0) + reward,
+    adViewsRemaining: Math.max(0, AD_DAILY_LIMIT - viewsToday - 1),
   });
 }
 
@@ -3696,6 +3766,11 @@ export const onRequest = async (ctx: any): Promise<Response> => {
       const user = await getSessionUser(env, request);
       if (!user) return fail('请先登录', 401);
       return await handleWelfareLottery(env, user);
+    }
+    if (path === '/ad-reward' && method === 'POST') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleAdReward(env, user);
     }
 
     if (path === '/favorites' && method === 'GET') {

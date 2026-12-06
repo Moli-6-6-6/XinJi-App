@@ -276,6 +276,9 @@ CREATE TABLE IF NOT EXISTS user_stats (
   welfare_coins INTEGER DEFAULT 0,
   coins_expire_at DATE,
   lottery_chances INTEGER DEFAULT 0,
+  daily_ad_views INTEGER NOT NULL DEFAULT 0,
+  last_ad_view_date DATE,
+  last_ad_view_at TIMESTAMP,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 

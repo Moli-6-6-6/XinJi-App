@@ -1,8 +1,12 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowLeft, CalendarCheck, Coins, Gift, Sparkles } from 'lucide-react';
+import { ArrowLeft, CalendarCheck, Coins, Gift, Sparkles, Video, X } from 'lucide-react';
 import { toast } from 'sonner';
+import fluidPlayer from 'fluid-player';
+import 'fluid-player/src/css/fluidplayer.css';
 import { useAuth } from '@client/src/contexts/AuthContext';
+
+const VAST_URL = 'https://s.magsrv.com/v1/vast.php?idz=6123518';
 
 interface RateItem {
   coins: number;
@@ -27,14 +31,11 @@ interface WelfareStatus {
   welfareCoins: number;
   coinsExpireAt: string | null;
   lotteryChances: number;
-  nextReward: number;
-  checkInRewards: number[];
+  adViewsRemaining: number;
   rates: RateItem[];
   recentCheckIns: CheckInRecord[];
   lotteryRecords: LotteryRecord[];
 }
-
-const CHECK_IN_REWARDS = [10, 20, 30, 40, 50, 60, 100];
 
 function formatDateTime(iso?: string | null): string {
   if (!iso) return '';
@@ -54,6 +55,11 @@ const WelfarePage: React.FC = () => {
   const [spinning, setSpinning] = useState(false);
   const [lastPrize, setLastPrize] = useState<number | null>(null);
   const [highlight, setHighlight] = useState(-1);
+  const [adModalOpen, setAdModalOpen] = useState(false);
+  const [adClaiming, setAdClaiming] = useState(false);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const playerRef = useRef<ReturnType<typeof fluidPlayer> | null>(null);
+  const adSettledRef = useRef(false);
 
   // 九宫格转动：转两圈后停在 target 格
   const animateTo = (target: number, total: number) =>
@@ -85,9 +91,6 @@ const WelfarePage: React.FC = () => {
       const data = await res.json();
       setStatus({
         ...data,
-        checkInRewards: Array.isArray(data.checkInRewards) && data.checkInRewards.length
-          ? data.checkInRewards
-          : CHECK_IN_REWARDS,
         rates: Array.isArray(data.rates) ? data.rates : [],
         recentCheckIns: Array.isArray(data.recentCheckIns) ? data.recentCheckIns : [],
         lotteryRecords: Array.isArray(data.lotteryRecords) ? data.lotteryRecords : [],
@@ -102,6 +105,100 @@ const WelfarePage: React.FC = () => {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // 只有完整播放 VAST 广告才会走到这里；先关播放器，再向服务端领取奖励
+  const claimAdReward = useCallback(async () => {
+    if (adSettledRef.current) return;
+    adSettledRef.current = true;
+    setAdModalOpen(false);
+    setAdClaiming(true);
+    try {
+      const res = await fetch('/api/ad-reward', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({}),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.message || '奖励发放失败');
+      setStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              balance: Number(data.balance ?? prev.balance),
+              welfareCoins: Number(data.welfareCoins ?? prev.welfareCoins),
+              adViewsRemaining: Number(data.adViewsRemaining ?? prev.adViewsRemaining),
+            }
+          : prev,
+      );
+      await refreshUser();
+      toast.success(`观看完成！恭喜获得 ${data.reward} 共鸣币`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '奖励发放失败');
+    } finally {
+      setAdClaiming(false);
+    }
+  }, [refreshUser]);
+
+  const dismissAd = useCallback((message?: string, isError = false) => {
+    if (adSettledRef.current) return;
+    adSettledRef.current = true;
+    setAdModalOpen(false);
+    if (message) {
+      if (isError) toast.error(message);
+      else toast(message);
+    }
+  }, []);
+
+  const openAd = () => {
+    if (adClaiming) return;
+    if (!status || status.adViewsRemaining <= 0) {
+      toast.error('今日观看次数已用完');
+      return;
+    }
+    adSettledRef.current = false;
+    setAdModalOpen(true);
+  };
+
+  useEffect(() => {
+    if (!adModalOpen || !videoRef.current) return;
+    const player = fluidPlayer(videoRef.current, {
+      layoutControls: {
+        fillToContainer: true,
+        autoPlay: true,
+        preload: 'none',
+        allowDownload: false,
+        playbackRateEnabled: false,
+        miniPlayer: { enabled: false },
+        controlForwardBackward: { show: false, doubleTapMobile: false },
+        logo: { imageUrl: null },
+      },
+      vastOptions: {
+        adList: [{ roll: 'preRoll', vastTag: VAST_URL, adText: '广告' }],
+        adText: '广告',
+        adCTAText: false,
+        showPlayButton: true,
+        vastTimeout: 15000,
+        allowVPAID: false,
+        vastAdvanced: {
+          vastVideoEndedCallback: () => {
+            void claimAdReward();
+          },
+          vastVideoSkippedCallback: () => dismissAd('未完整观看，本次无奖励'),
+          noVastVideoCallback: () => dismissAd('广告加载失败，请稍后再试', true),
+        },
+      },
+    });
+    playerRef.current = player;
+    return () => {
+      try {
+        player.destroy();
+      } catch {
+        /* 播放器已销毁时忽略 */
+      }
+      playerRef.current = null;
+    };
+  }, [adModalOpen, claimAdReward, dismissAd]);
 
   const handleCheckIn = async () => {
     if (!status || status.todayChecked || checkingIn) return;
@@ -128,7 +225,7 @@ const WelfarePage: React.FC = () => {
             }
           : prev,
       );
-      toast.success(`签到成功，获得 ${data.reward} 共鸣币 + 1 次抽奖机会`);
+      toast.success(`签到成功，随机获得 ${data.reward} 币`);
       await refreshUser();
       void load();
     } catch (err) {
@@ -180,15 +277,14 @@ const WelfarePage: React.FC = () => {
     }
   };
 
-  const rewards = status?.checkInRewards || CHECK_IN_REWARDS;
-  const cycle = rewards.length;
+  const cycle = 7;
   const doneCount = status
     ? status.todayChecked
       ? ((status.continuousDays - 1 + cycle) % cycle) + 1
       : status.continuousDays % cycle
     : 0;
   const todayIndex = status && !status.todayChecked ? status.continuousDays % cycle : -1;
-  const rateTotal = status?.rates.reduce((sum, r) => sum + r.rate, 0) || 0;
+  const adRemaining = status?.adViewsRemaining ?? 10;
   // 8 个奖项 + 中间「抽奖」按钮 = 九宫格
   const rateList = status?.rates || [];
   const slots: Array<RateItem | null> = [
@@ -207,7 +303,7 @@ const WelfarePage: React.FC = () => {
         >
           <ArrowLeft className="h-5 w-5" />
         </button>
-        <h1 className="text-base font-semibold text-gray-900 dark:text-gray-100">福利中心</h1>
+        <h1 className="text-base font-semibold text-gray-900 dark:text-gray-100">每日签到</h1>
         <div className="h-9 w-9" />
       </header>
 
@@ -247,12 +343,12 @@ const WelfarePage: React.FC = () => {
             <CalendarCheck className="h-4 w-4 text-amber-500" />
             每日签到
           </h2>
-          <span className="text-[11px] text-gray-400">连续签到奖励递增</span>
+          <span className="text-[11px] text-gray-400">每天随机获得 5~15 币</span>
         </div>
 
         <div className="rounded-2xl border border-gray-100 p-3 dark:border-gray-700">
           <div className="grid grid-cols-7 gap-1.5">
-            {rewards.map((reward, idx) => {
+            {Array.from({ length: cycle }).map((_, idx) => {
               const done = idx < doneCount;
               const isToday = idx === todayIndex;
               return (
@@ -267,7 +363,7 @@ const WelfarePage: React.FC = () => {
                   }`}
                 >
                   <p className="text-[10px] leading-3">第{idx + 1}天</p>
-                  <p className="mt-1 text-[11px] font-semibold">+{reward}</p>
+                  <p className="mt-1 text-[11px] font-semibold">{done ? '已签' : isToday ? '今天' : '待签'}</p>
                 </div>
               );
             })}
@@ -282,8 +378,22 @@ const WelfarePage: React.FC = () => {
               ? '今日已签到'
               : checkingIn
                 ? '签到中…'
-                : `立即签到，领 ${status?.nextReward ?? rewards[0]} 币 + 1 次抽奖`}
+                : '立即签到，随机领 5~15 币 + 1 次抽奖'}
           </button>
+        </div>
+      </section>
+
+      <section className="px-4 pt-6">
+        <div className="rounded-2xl border border-gray-100 p-4 dark:border-gray-700">
+          <button
+            onClick={openAd}
+            disabled={loading || adClaiming || adRemaining <= 0}
+            className="flex w-full items-center justify-center gap-2 rounded-full bg-sky-500 py-3 text-sm font-semibold text-white disabled:opacity-60"
+          >
+            <Video className="h-4 w-4" />
+            {adClaiming ? '奖励发放中…' : '看视频领 2~10 币'}
+          </button>
+          <p className="mt-2 text-center text-[11px] text-gray-400">今日剩余次数：{adRemaining}/10</p>
         </div>
       </section>
 
@@ -305,7 +415,7 @@ const WelfarePage: React.FC = () => {
                     key="spin"
                     onClick={handleLottery}
                     disabled={loading || spinning || !status || status.lotteryChances <= 0}
-                    className="flex aspect-square flex-col items-center justify-center rounded-2xl bg-rose-500 text-white shadow-md shadow-rose-200 transition active:scale-[0.97] disabled:opacity-60 dark:shadow-none"
+                    className="flex aspect-square w-full min-w-0 flex-col items-center justify-center rounded-2xl bg-rose-500 text-white shadow-md shadow-rose-200 transition active:scale-[0.97] disabled:opacity-60 dark:shadow-none"
                   >
                     <Sparkles className={`h-5 w-5 ${spinning ? 'animate-spin' : ''}`} />
                     <span className="mt-1 text-xs font-bold">{spinning ? '抽奖中' : '抽奖'}</span>
@@ -319,7 +429,7 @@ const WelfarePage: React.FC = () => {
               return (
                 <div
                   key={`${item.coins}-${slotIdx}`}
-                  className={`flex aspect-square flex-col items-center justify-center rounded-2xl transition-all duration-100 ${
+                  className={`flex aspect-square w-full min-w-0 flex-col items-center justify-center rounded-2xl transition-all duration-100 ${
                     active
                       ? 'scale-[1.04] bg-amber-400 text-white shadow-md shadow-amber-200 dark:shadow-none'
                       : won
@@ -329,9 +439,6 @@ const WelfarePage: React.FC = () => {
                 >
                   <p className="text-lg font-bold leading-none">+{item.coins}</p>
                   <p className="mt-1 text-[10px] opacity-80">共鸣币</p>
-                  <p className="text-[10px] opacity-60">
-                    {rateTotal > 0 ? `${((item.rate / rateTotal) * 100).toFixed(0)}%` : '—'}
-                  </p>
                 </div>
               );
             })}
@@ -373,6 +480,27 @@ const WelfarePage: React.FC = () => {
           </ul>
         )}
       </section>
+
+      {adModalOpen && (
+        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black">
+          <button
+            onClick={() => dismissAd('未完整观看，本次无奖励')}
+            aria-label="关闭广告"
+            className="absolute right-4 top-4 z-[130] flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white"
+          >
+            <X className="h-6 w-6" />
+          </button>
+          <div className="aspect-video w-full max-w-4xl bg-black">
+            <video ref={videoRef} className="h-full w-full" playsInline controls>
+              {/* 仅占位：preRoll 广告结束即关闭并销毁，不会播放主视频 */}
+              <source src="/ad-placeholder.mp4" type="video/mp4" />
+            </video>
+          </div>
+          <p className="absolute bottom-6 left-0 right-0 text-center text-xs text-white/70">
+            完整观看广告后可获得奖励
+          </p>
+        </div>
+      )}
     </div>
   );
 };

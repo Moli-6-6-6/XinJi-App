@@ -293,7 +293,7 @@ const MenuSection: React.FC<MenuSectionProps> = ({
     <div className="h-px bg-gray-50 dark:bg-white/5" />
     <MenuRow
       icon={<CalendarCheck className="h-4 w-4" />}
-      label="福利中心"
+      label="每日签到"
       onClick={() => onNav('/welfare')}
     />
     <div className="h-px bg-gray-50 dark:bg-white/5" />
