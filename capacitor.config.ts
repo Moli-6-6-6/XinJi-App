@@ -17,6 +17,11 @@ const config: CapacitorConfig = {
     SystemBars: {
       insetsHandling: 'disable',
     },
+    // 键盘：不要系统改窗口尺寸（edge-to-edge 下会失效），由页面监听事件自己收紧容器
+    Keyboard: {
+      resize: 'none',
+      style: 'dark',
+    },
     StatusBar: {
       overlaysWebView: true,
       style: 'DARK',

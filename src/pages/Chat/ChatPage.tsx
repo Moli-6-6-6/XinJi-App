@@ -35,6 +35,8 @@ import {
   clearLocalComments,
 } from '@client/src/utils/char-stats';
 import { deductThinkingFee, readBalance } from '@client/src/hooks/use-recharge';
+import { Capacitor } from '@capacitor/core';
+import { Keyboard } from '@capacitor/keyboard';
 import { getCurrentApiConfig } from '@client/src/utils/api-config';
 
 const MODE_COST: Record<'basic' | 'thinking', number> = { basic: 2, thinking: 3 };
@@ -460,6 +462,35 @@ const ChatPage: React.FC = () => {
     return () => {
       vv.removeEventListener('resize', onResize);
       vv.removeEventListener('scroll', onResize);
+    };
+  }, []);
+
+  // 原生端：insetsHandling 已关闭，系统不会帮我们缩窗口，这里用 Keyboard 插件自己收容器
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    let showHandle: { remove: () => void } | undefined;
+    let hideHandle: { remove: () => void } | undefined;
+    void (async () => {
+      try {
+        showHandle = await Keyboard.addListener('keyboardWillShow', (info) => {
+          const h = Number(info.keyboardHeight || 0);
+          if (h <= 0) return;
+          setKeyboardHeight(h);
+          setVvHeight(Math.max(0, Math.round(window.innerHeight - h)));
+          setVvOffsetTop(0);
+        });
+        hideHandle = await Keyboard.addListener('keyboardWillHide', () => {
+          setKeyboardHeight(0);
+          setVvHeight(0);
+          setVvOffsetTop(0);
+        });
+      } catch {
+        // 插件不可用时退回 visualViewport 的逻辑
+      }
+    })();
+    return () => {
+      showHandle?.remove();
+      hideHandle?.remove();
     };
   }, []);
 
