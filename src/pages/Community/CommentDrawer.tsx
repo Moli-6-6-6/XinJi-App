@@ -1,5 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { Capacitor } from '@capacitor/core';
+import { Keyboard } from '@capacitor/keyboard';
 import { X } from 'lucide-react';
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -53,6 +55,28 @@ interface CommentDrawerProps {
 const CommentDrawer: React.FC<CommentDrawerProps> = ({ postId, currentUserId, onClose }) => {
   const [content, setContent] = useState('');
   const [visible, setVisible] = useState(false);
+  const [kbHeight, setKbHeight] = useState(0);
+
+  useEffect(() => {
+    let showHandle: { remove: () => void } | undefined;
+    let hideHandle: { remove: () => void } | undefined;
+    if (Capacitor.isNativePlatform()) {
+      void (async () => {
+        try {
+          showHandle = await Keyboard.addListener('keyboardWillShow', (info) => {
+            setKbHeight(Number(info.keyboardHeight || 0));
+          });
+          hideHandle = await Keyboard.addListener('keyboardWillHide', () => setKbHeight(0));
+        } catch {
+          // 旧版 App 没有插件时忽略
+        }
+      })();
+    }
+    return () => {
+      showHandle?.remove();
+      hideHandle?.remove();
+    };
+  }, []);
   const [deleteCommentId, setDeleteCommentId] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const queryClient = useQueryClient();
@@ -208,6 +232,7 @@ const CommentDrawer: React.FC<CommentDrawerProps> = ({ postId, currentUserId, on
   return (
     <div
       className="fixed inset-0 z-50 flex flex-col justify-end"
+      style={{ paddingBottom: kbHeight }}
       onClick={handleClose}
       role="dialog"
       aria-modal="true"
@@ -224,7 +249,7 @@ const CommentDrawer: React.FC<CommentDrawerProps> = ({ postId, currentUserId, on
         className={`relative bg-card rounded-t-3xl flex flex-col transition-transform duration-300 ease-out ${
           visible ? 'translate-y-0' : 'translate-y-full'
         }`}
-        style={{ height: '70vh' }}
+        style={{ height: kbHeight > 0 ? `calc(100dvh - ${kbHeight}px - 8px)` : '70vh' }}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Handle bar */}

@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { Capacitor } from '@capacitor/core';
+import { Keyboard } from '@capacitor/keyboard';
 import { MessageCircle, Plus, Send, Trash2, X, ImagePlus, Megaphone, Pin, Heart, Bell } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@client/src/contexts/AuthContext';
@@ -123,6 +125,29 @@ const CommunityPage: React.FC = () => {
   const [posts, setPosts] = useState<FeedPost[]>([]);
   const [loading, setLoading] = useState(true);
   const [composerOpen, setComposerOpen] = useState(false);
+  // 键盘高度：发布面板贴着键盘走，避免被键盘盖住
+  const [kbHeight, setKbHeight] = useState(0);
+
+  useEffect(() => {
+    let showHandle: { remove: () => void } | undefined;
+    let hideHandle: { remove: () => void } | undefined;
+    if (Capacitor.isNativePlatform()) {
+      void (async () => {
+        try {
+          showHandle = await Keyboard.addListener('keyboardWillShow', (info) => {
+            setKbHeight(Number(info.keyboardHeight || 0));
+          });
+          hideHandle = await Keyboard.addListener('keyboardWillHide', () => setKbHeight(0));
+        } catch {
+          // 插件不可用（旧版 App）时保持原样
+        }
+      })();
+    }
+    return () => {
+      showHandle?.remove();
+      hideHandle?.remove();
+    };
+  }, []);
   const [content, setContent] = useState('');
   const [category, setCategory] = useState<string>('news');
   const [activeCategory, setActiveCategory] = useState<string>('all');
@@ -634,9 +659,16 @@ const CommunityPage: React.FC = () => {
       </main>
 
       {composerOpen && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40" onClick={() => setComposerOpen(false)}>
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/40"
+          style={{ paddingBottom: kbHeight }}
+          onClick={() => setComposerOpen(false)}
+        >
           <div
-            className="w-full max-w-lg rounded-t-3xl bg-white p-4 dark:bg-gray-800"
+            className="w-full max-w-lg overflow-y-auto rounded-t-3xl bg-white p-4 dark:bg-gray-800"
+            style={{
+              maxHeight: kbHeight > 0 ? `calc(100dvh - ${kbHeight}px - 16px)` : '90dvh',
+            }}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="mb-3 flex items-center justify-between">
