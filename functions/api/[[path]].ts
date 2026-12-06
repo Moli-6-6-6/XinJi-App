@@ -436,7 +436,14 @@ async function handleSendCode(request: Request, env: any) {
   const existing: any = await env.DB.prepare('SELECT id FROM users WHERE email = ?1').bind(email).first();
   if (purpose === 'register' && existing) return fail('该邮箱已被注册，请直接登录', 409);
   if (purpose === 'reset' && !existing) return fail('该邮箱还没有注册过', 404);
-  if (purpose === 'bind' && existing) return fail('该邮箱已被其他账号绑定', 409);
+  if (purpose === 'bind') {
+    // 绑定场景要排除自己：同一账号再次绑定同一个邮箱不能被判成「被他人占用」
+    const me = await getSessionUser(env, request).catch(() => null);
+    if (!me) return fail('请先登录', 401);
+    if (existing && String(existing.id) !== String(me.id)) {
+      return fail('该邮箱已被其他账号绑定', 409);
+    }
+  }
 
   const code = await issueEmailCode(env, email, purpose);
   try {
