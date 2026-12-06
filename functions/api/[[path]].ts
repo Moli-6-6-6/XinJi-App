@@ -2493,7 +2493,7 @@ async function handleCoinLogs(env: any, user: any, url: URL) {
 // 每天签到随机获得 5~15 币
 const randomCheckInReward = () => Math.floor(Math.random() * 11) + 5;
 const AD_DAILY_LIMIT = 10;
-const AD_MIN_INTERVAL_MS = 60 * 1000;
+const AD_MIN_INTERVAL_MS = 5 * 60 * 1000;
 // 概率只存在服务端，前端不会拿到这些数值
 const AD_REWARD_RATES = [
   { coins: 2, rate: 20 },
@@ -2631,10 +2631,12 @@ async function handleWelfareCheckIn(env: any, user: any) {
     return fail('今天已经签到过了');
   }
 
+  // 仅连续签到天数为 7 的倍数时（第 7、14、21 天…）奖励 1 次抽奖机会
+  const lotteryGain = continuousDays % 7 === 0 ? 1 : 0;
   await env.DB.prepare(
-    'UPDATE user_stats SET continuous_days = ?1, last_check_in_date = ?2, welfare_coins = welfare_coins + ?3, coins_expire_at = ?4, lottery_chances = lottery_chances + 1, updated_at = ?5 WHERE user_id = ?6',
+    'UPDATE user_stats SET continuous_days = ?1, last_check_in_date = ?2, welfare_coins = welfare_coins + ?3, coins_expire_at = ?4, lottery_chances = lottery_chances + ?5, updated_at = ?6 WHERE user_id = ?7',
   )
-    .bind(continuousDays, today, reward, expireAt, now, user.id)
+    .bind(continuousDays, today, reward, expireAt, lotteryGain, now, user.id)
     .run();
   await env.DB.prepare('UPDATE users SET coins = coins + ?1 WHERE id = ?2').bind(reward, user.id).run();
   const me: any = await env.DB.prepare('SELECT coins FROM users WHERE id = ?1').bind(user.id).first();

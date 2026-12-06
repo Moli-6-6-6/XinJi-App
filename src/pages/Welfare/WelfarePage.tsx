@@ -7,6 +7,7 @@ import 'fluid-player/src/css/fluidplayer.css';
 import { useAuth } from '@client/src/contexts/AuthContext';
 
 const VAST_URL = 'https://s.magsrv.com/v1/vast.php?idz=6123518';
+const AD_COOLDOWN_SECONDS = 300;
 
 interface RateItem {
   coins: number;
@@ -45,6 +46,11 @@ function formatDateTime(iso?: string | null): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
+function formatCooldown(totalSeconds: number): string {
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${p(Math.floor(totalSeconds / 60))}:${p(totalSeconds % 60)}`;
+}
+
 const WelfarePage: React.FC = () => {
   const navigate = useNavigate();
   const { refreshUser } = useAuth();
@@ -57,6 +63,8 @@ const WelfarePage: React.FC = () => {
   const [highlight, setHighlight] = useState(-1);
   const [adModalOpen, setAdModalOpen] = useState(false);
   const [adClaiming, setAdClaiming] = useState(false);
+  const [adCooldown, setAdCooldown] = useState(0);
+  const [adCanClose, setAdCanClose] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const playerRef = useRef<ReturnType<typeof fluidPlayer> | null>(null);
   const adSettledRef = useRef(false);
@@ -106,6 +114,16 @@ const WelfarePage: React.FC = () => {
     void load();
   }, [load]);
 
+  // 领奖成功后开始 5 分钟倒计时
+  const cooling = adCooldown > 0;
+  useEffect(() => {
+    if (!cooling) return;
+    const timer = window.setInterval(() => {
+      setAdCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [cooling]);
+
   // 只有完整播放 VAST 广告才会走到这里；先关播放器，再向服务端领取奖励
   const claimAdReward = useCallback(async () => {
     if (adSettledRef.current) return;
@@ -132,6 +150,7 @@ const WelfarePage: React.FC = () => {
           : prev,
       );
       await refreshUser();
+      setAdCooldown(AD_COOLDOWN_SECONDS);
       toast.success(`观看完成！恭喜获得 ${data.reward} 共鸣币`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '奖励发放失败');
@@ -157,6 +176,7 @@ const WelfarePage: React.FC = () => {
       return;
     }
     adSettledRef.current = false;
+    setAdCanClose(false);
     setAdModalOpen(true);
   };
 
@@ -190,7 +210,18 @@ const WelfarePage: React.FC = () => {
       },
     });
     playerRef.current = player;
+    // 广告播放进度达到 95% 后才允许显示关闭按钮
+    const progressTimer = window.setInterval(() => {
+      const el = videoRef.current;
+      if (!el) return;
+      const duration = Number(el.duration);
+      if (Number.isFinite(duration) && duration > 0 && el.currentTime / duration >= 0.95) {
+        setAdCanClose(true);
+        window.clearInterval(progressTimer);
+      }
+    }, 500);
     return () => {
+      window.clearInterval(progressTimer);
       try {
         player.destroy();
       } catch {
@@ -384,14 +415,24 @@ const WelfarePage: React.FC = () => {
       </section>
 
       <section className="px-4 pt-6">
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="flex items-center gap-1.5 text-sm font-bold text-gray-900 dark:text-gray-100">
+            <Video className="h-4 w-4 text-sky-500" />
+            每日视频
+          </h2>
+        </div>
         <div className="rounded-2xl border border-gray-100 p-4 dark:border-gray-700">
           <button
             onClick={openAd}
-            disabled={loading || adClaiming || adRemaining <= 0}
+            disabled={loading || adClaiming || adRemaining <= 0 || adCooldown > 0}
             className="flex w-full items-center justify-center gap-2 rounded-full bg-sky-500 py-3 text-sm font-semibold text-white disabled:opacity-60"
           >
             <Video className="h-4 w-4" />
-            {adClaiming ? '奖励发放中…' : '看视频领 2~10 币'}
+            {adClaiming
+              ? '奖励发放中…'
+              : adCooldown > 0
+                ? `冷却中 ${formatCooldown(adCooldown)}`
+                : '看视频领 2~10 币'}
           </button>
           <p className="mt-2 text-center text-[11px] text-gray-400">今日剩余次数：{adRemaining}/10</p>
         </div>
@@ -450,7 +491,7 @@ const WelfarePage: React.FC = () => {
             ) : lastPrize !== null ? (
               <span className="font-semibold text-amber-500">恭喜获得 +{lastPrize} 共鸣币</span>
             ) : (
-              '签到获得抽奖机会 · 每次必中共鸣币'
+              '每次连续签到7天可获得1抽奖机会用于抽奖'
             )}
           </p>
         </div>
@@ -483,13 +524,17 @@ const WelfarePage: React.FC = () => {
 
       {adModalOpen && (
         <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black">
-          <button
-            onClick={() => dismissAd('未完整观看，本次无奖励')}
-            aria-label="关闭广告"
-            className="absolute right-4 top-4 z-[130] flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white"
-          >
-            <X className="h-6 w-6" />
-          </button>
+          {adCanClose && (
+            <button
+              onClick={() => {
+                void claimAdReward();
+              }}
+              aria-label="关闭广告"
+              className="absolute right-4 top-4 z-[130] flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white"
+            >
+              <X className="h-6 w-6" />
+            </button>
+          )}
           <div className="aspect-video w-full max-w-4xl bg-black">
             <video ref={videoRef} className="h-full w-full" playsInline controls>
               {/* 仅占位：preRoll 广告结束即关闭并销毁，不会播放主视频 */}
