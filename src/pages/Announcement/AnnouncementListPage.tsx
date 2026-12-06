@@ -61,6 +61,8 @@ const AnnouncementListPage: React.FC = () => {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'same-origin',
+          // keepalive：即使用户马上返回，请求也能发完，避免"已读又变未读"
+          keepalive: true,
           body: JSON.stringify({ ids: unreadIds }),
         })
           .then(() => {

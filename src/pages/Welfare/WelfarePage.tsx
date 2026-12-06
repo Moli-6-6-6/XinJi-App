@@ -450,18 +450,12 @@ const WelfarePage: React.FC = () => {
         </div>
         <div className="rounded-2xl border border-gray-100 p-4 dark:border-gray-700">
           <button
-            onClick={openAd}
-            disabled={loading || adClaiming || adRemaining <= 0 || adCooldown > 0}
-            className="flex w-full items-center justify-center gap-2 rounded-full bg-sky-500 py-3 text-sm font-semibold text-white disabled:opacity-60"
+            disabled
+            className="flex w-full items-center justify-center gap-2 rounded-full bg-gray-300 py-3 text-sm font-semibold text-gray-600"
           >
             <Video className="h-4 w-4" />
-            {adClaiming
-              ? '奖励发放中…'
-              : adCooldown > 0
-                ? `冷却中 ${formatCooldown(adCooldown)}`
-                : '看视频领 2~10 币'}
+            海外广告暂不开放
           </button>
-          <p className="mt-2 text-center text-[11px] text-gray-400">今日剩余次数：{adRemaining}/10</p>
         </div>
       </section>
 
