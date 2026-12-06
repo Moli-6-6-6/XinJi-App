@@ -46,3 +46,7 @@ yarn-error.log*
 # Wrangler / æœ¬åœ°æ•°æ®
 .wrangler
 .data
+
+# node ±àÒë»º´æ
+.tmp/
+.tmpbuild/
