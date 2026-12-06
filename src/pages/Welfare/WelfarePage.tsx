@@ -53,6 +53,30 @@ const WelfarePage: React.FC = () => {
   const [checkingIn, setCheckingIn] = useState(false);
   const [spinning, setSpinning] = useState(false);
   const [lastPrize, setLastPrize] = useState<number | null>(null);
+  const [highlight, setHighlight] = useState(-1);
+
+  // 九宫格转动：转两圈后停在 target 格
+  const animateTo = (target: number, total: number) =>
+    new Promise<void>((resolve) => {
+      if (total <= 0) {
+        resolve();
+        return;
+      }
+      const steps = total * 2 + target + 1;
+      let i = 0;
+      const tick = () => {
+        setHighlight(i % total);
+        i += 1;
+        if (i >= steps) {
+          resolve();
+          return;
+        }
+        const remain = steps - i;
+        const delay = remain > 4 ? 70 : 70 + (5 - remain) * 45;
+        window.setTimeout(tick, delay);
+      };
+      tick();
+    });
 
   const load = useCallback(async () => {
     try {
@@ -118,6 +142,8 @@ const WelfarePage: React.FC = () => {
     if (!status || status.lotteryChances <= 0 || spinning) return;
     setSpinning(true);
     setLastPrize(null);
+    setHighlight(-1);
+    const rates = status.rates;
     try {
       const res = await fetch('/api/welfare/lottery', {
         method: 'POST',
@@ -127,7 +153,11 @@ const WelfarePage: React.FC = () => {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.message || '抽奖失败');
-      setLastPrize(Number(data.prize || 0));
+      const prize = Number(data.prize || 0);
+      const target = Math.max(0, rates.findIndex((r) => r.coins === prize));
+      await animateTo(target, rates.length);
+      setHighlight(target);
+      setLastPrize(prize);
       setStatus((prev) =>
         prev
           ? {
@@ -135,13 +165,13 @@ const WelfarePage: React.FC = () => {
               balance: Number(data.balance ?? prev.balance),
               lotteryChances: Number(data.lotteryChances ?? prev.lotteryChances),
               lotteryRecords: [
-                { prize: Number(data.prize || 0), createdAt: new Date().toISOString() },
+                { prize, createdAt: new Date().toISOString() },
                 ...prev.lotteryRecords,
               ].slice(0, 20),
             }
           : prev,
       );
-      toast.success(`恭喜获得 ${data.prize} 共鸣币`);
+      toast.success(`恭喜获得 ${prize} 共鸣币`);
       await refreshUser();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '抽奖失败');
@@ -159,6 +189,13 @@ const WelfarePage: React.FC = () => {
     : 0;
   const todayIndex = status && !status.todayChecked ? status.continuousDays % cycle : -1;
   const rateTotal = status?.rates.reduce((sum, r) => sum + r.rate, 0) || 0;
+  // 8 个奖项 + 中间「抽奖」按钮 = 九宫格
+  const rateList = status?.rates || [];
+  const slots: Array<RateItem | null> = [
+    ...rateList.slice(0, 4),
+    null,
+    ...rateList.slice(4, 8),
+  ];
 
   return (
     <div className="min-h-screen bg-white pb-10 dark:bg-gray-900">
@@ -259,48 +296,56 @@ const WelfarePage: React.FC = () => {
           <span className="text-[11px] text-gray-400">剩余 {status?.lotteryChances || 0} 次</span>
         </div>
 
-        <div className="rounded-2xl border border-gray-100 p-4 dark:border-gray-700">
-          <div className="flex min-h-[72px] items-center justify-center rounded-xl bg-gray-50 px-3 py-3 text-center dark:bg-gray-800">
+        <div className="rounded-2xl border border-gray-100 p-3 dark:border-gray-700">
+          <div className="grid grid-cols-3 gap-2">
+            {slots.map((item, slotIdx) => {
+              if (!item) {
+                return (
+                  <button
+                    key="spin"
+                    onClick={handleLottery}
+                    disabled={loading || spinning || !status || status.lotteryChances <= 0}
+                    className="flex aspect-square flex-col items-center justify-center rounded-2xl bg-rose-500 text-white shadow-md shadow-rose-200 transition active:scale-[0.97] disabled:opacity-60 dark:shadow-none"
+                  >
+                    <Sparkles className={`h-5 w-5 ${spinning ? 'animate-spin' : ''}`} />
+                    <span className="mt-1 text-xs font-bold">{spinning ? '抽奖中' : '抽奖'}</span>
+                    <span className="text-[10px] opacity-80">剩 {status?.lotteryChances || 0} 次</span>
+                  </button>
+                );
+              }
+              const rateIndex = slotIdx < 4 ? slotIdx : slotIdx - 1;
+              const active = highlight === rateIndex;
+              const won = !spinning && lastPrize !== null && lastPrize === item.coins;
+              return (
+                <div
+                  key={`${item.coins}-${slotIdx}`}
+                  className={`flex aspect-square flex-col items-center justify-center rounded-2xl transition-all duration-100 ${
+                    active
+                      ? 'scale-[1.04] bg-amber-400 text-white shadow-md shadow-amber-200 dark:shadow-none'
+                      : won
+                        ? 'bg-emerald-50 text-emerald-600 ring-2 ring-emerald-400 dark:bg-emerald-500/15 dark:text-emerald-300'
+                        : 'bg-gray-50 text-gray-600 dark:bg-gray-800 dark:text-gray-300'
+                  }`}
+                >
+                  <p className="text-lg font-bold leading-none">+{item.coins}</p>
+                  <p className="mt-1 text-[10px] opacity-80">共鸣币</p>
+                  <p className="text-[10px] opacity-60">
+                    {rateTotal > 0 ? `${((item.rate / rateTotal) * 100).toFixed(0)}%` : '—'}
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+
+          <p className="mt-3 text-center text-[11px] leading-5 text-gray-500 dark:text-gray-400">
             {spinning ? (
-              <p className="flex items-center gap-2 text-sm text-gray-500 dark:text-gray-400">
-                <Sparkles className="h-4 w-4 animate-spin text-amber-500" />
-                正在抽奖…
-              </p>
+              '正在抽奖，请稍候…'
             ) : lastPrize !== null ? (
-              <div>
-                <p className="text-2xl font-bold text-amber-500">+{lastPrize.toLocaleString()}</p>
-                <p className="mt-1 text-[11px] text-gray-500 dark:text-gray-400">共鸣币已到账</p>
-              </div>
+              <span className="font-semibold text-amber-500">恭喜获得 +{lastPrize} 共鸣币</span>
             ) : (
-              <p className="text-[11px] leading-5 text-gray-500 dark:text-gray-400">
-                签到可获得抽奖机会
-                <br />
-                每次抽奖必得共鸣币
-              </p>
+              '签到获得抽奖机会 · 每次必中共鸣币'
             )}
-          </div>
-
-          <button
-            onClick={handleLottery}
-            disabled={loading || spinning || !status || status.lotteryChances <= 0}
-            className="mt-3 w-full rounded-full bg-rose-500 py-3 text-sm font-semibold text-white disabled:opacity-60"
-          >
-            {spinning ? '抽奖中…' : status && status.lotteryChances > 0 ? '开始抽奖' : '暂无抽奖机会'}
-          </button>
-
-          <div className="mt-4 grid grid-cols-2 gap-1.5">
-            {(status?.rates || []).map((r) => (
-              <div
-                key={r.coins}
-                className="flex items-center justify-between rounded-lg bg-gray-50 px-2.5 py-1.5 text-[11px] dark:bg-gray-800"
-              >
-                <span className="text-gray-600 dark:text-gray-300">{r.coins} 币</span>
-                <span className="text-gray-400">
-                  {rateTotal > 0 ? `${((r.rate / rateTotal) * 100).toFixed(0)}%` : '—'}
-                </span>
-              </div>
-            ))}
-          </div>
+          </p>
         </div>
       </section>
 
