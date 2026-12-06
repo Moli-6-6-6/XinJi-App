@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowLeft, ChevronRight, X, Copy, Gift } from 'lucide-react';
+import { ArrowLeft, ChevronRight, X, Copy, Gift, Sparkles } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@client/src/contexts/AuthContext';
 
@@ -199,8 +199,18 @@ const RechargePage: React.FC = () => {
             1 元 = {COINS_PER_YUAN} 共鸣币 · 普通模式 2 币/次 · 超级模式 3 币/次
           </p>
           <button
+            onClick={() => navigate('/welfare')}
+            className="mt-4 flex w-full items-center justify-between rounded-xl bg-amber-400/15 px-4 py-2.5 text-xs font-semibold text-amber-600 dark:bg-amber-500/15 dark:text-amber-300"
+          >
+            <span className="flex items-center gap-1.5">
+              <Sparkles className="h-3.5 w-3.5" />
+              福利中心 · 每日签到抽奖
+            </span>
+            <ChevronRight className="h-4 w-4" />
+          </button>
+          <button
             onClick={() => navigate('/recharge/expense')}
-            className="mt-4 flex w-full items-center justify-between rounded-xl bg-white/70 px-4 py-2.5 text-xs text-gray-700 dark:bg-white/10 dark:text-gray-300"
+            className="mt-2 flex w-full items-center justify-between rounded-xl bg-white/70 px-4 py-2.5 text-xs text-gray-700 dark:bg-white/10 dark:text-gray-300"
           >
             <span>收支明细</span>
             <ChevronRight className="h-4 w-4 text-gray-400" />

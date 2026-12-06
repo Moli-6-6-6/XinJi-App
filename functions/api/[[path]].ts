@@ -2489,6 +2489,205 @@ async function handleCoinLogs(env: any, user: any, url: URL) {
   });
 }
 
+// ---------- 福利中心：签到 / 抽奖 ----------
+// 连续签到第 1~7 天的奖励，第 8 天重新从第 1 天循环
+const CHECK_IN_REWARDS = [10, 20, 30, 40, 50, 60, 100];
+const WELFARE_COIN_DAYS = 30;
+const DEFAULT_LOTTERY_RATES: Record<string, number> = {
+  '6': 28,
+  '10': 26,
+  '20': 14,
+  '35': 10,
+  '40': 6,
+  '50': 6,
+  '100': 5,
+  '150': 5,
+};
+
+async function getUserStats(env: any, userId: string) {
+  await env.DB.prepare('INSERT OR IGNORE INTO user_stats (user_id) VALUES (?1)').bind(userId).run();
+  return await env.DB.prepare('SELECT * FROM user_stats WHERE user_id = ?1').bind(userId).first();
+}
+
+// 抽奖概率从 system_configs 读取，配置损坏时回退默认值
+async function getLotteryRates(env: any): Promise<Array<{ coins: number; rate: number }>> {
+  let config: Record<string, number> = DEFAULT_LOTTERY_RATES;
+  try {
+    const row: any = await env.DB.prepare(
+      "SELECT config_value FROM system_configs WHERE config_key = 'lottery_rates'",
+    ).first();
+    if (row?.config_value) {
+      const parsed = JSON.parse(String(row.config_value));
+      const entries = Object.entries(parsed || {})
+        .map(([k, v]) => ({ coins: Math.floor(Number(k)), rate: Number(v) }))
+        .filter((x) => Number.isFinite(x.coins) && x.coins > 0 && Number.isFinite(x.rate) && x.rate > 0);
+      if (entries.length) {
+        config = {};
+        for (const x of entries) config[String(x.coins)] = x.rate;
+      }
+    }
+  } catch {
+    /* 配置异常时用默认概率 */
+  }
+  return Object.entries(config)
+    .map(([coins, rate]) => ({ coins: Number(coins), rate: Number(rate) }))
+    .filter((x) => x.coins > 0 && x.rate > 0)
+    .sort((a, b) => a.coins - b.coins);
+}
+
+async function handleWelfareStatus(env: any, user: any) {
+  const stats: any = await getUserStats(env, user.id);
+  const today = dayKey();
+  const yesterday = dayKey(1);
+  const me: any = await env.DB.prepare('SELECT coins FROM users WHERE id = ?1').bind(user.id).first();
+  const todayRow: any = await env.DB.prepare(
+    'SELECT id FROM check_ins WHERE user_id = ?1 AND check_in_date = ?2',
+  )
+    .bind(user.id, today)
+    .first();
+  const checkRows: any = await env.DB.prepare(
+    'SELECT check_in_date, reward_coins FROM check_ins WHERE user_id = ?1 ORDER BY check_in_date DESC LIMIT 7',
+  )
+    .bind(user.id)
+    .all();
+  const lotteryRows: any = await env.DB.prepare(
+    'SELECT prize_coins, created_at FROM lottery_records WHERE user_id = ?1 ORDER BY id DESC LIMIT 20',
+  )
+    .bind(user.id)
+    .all();
+
+  const last = String(stats?.last_check_in_date || '');
+  const todayChecked = Boolean(todayRow);
+  // 断签后连续天数归零，重新从第 1 天开始
+  const continuousDays =
+    last && (last === today || last === yesterday) ? Number(stats?.continuous_days || 0) : 0;
+  const nextDay = todayChecked ? continuousDays : continuousDays + 1;
+  const nextReward = CHECK_IN_REWARDS[(Math.max(nextDay, 1) - 1) % CHECK_IN_REWARDS.length];
+
+  return json({
+    balance: Number(me?.coins || 0),
+    todayChecked,
+    continuousDays,
+    lastCheckInDate: last || null,
+    welfareCoins: Number(stats?.welfare_coins || 0),
+    coinsExpireAt: stats?.coins_expire_at || null,
+    lotteryChances: Number(stats?.lottery_chances || 0),
+    nextReward,
+    checkInRewards: CHECK_IN_REWARDS,
+    rates: await getLotteryRates(env),
+    recentCheckIns: (checkRows.results || []).map((r: any) => ({
+      date: r.check_in_date,
+      reward: Number(r.reward_coins || 0),
+    })),
+    lotteryRecords: (lotteryRows.results || []).map((r: any) => ({
+      prize: Number(r.prize_coins || 0),
+      createdAt: r.created_at,
+    })),
+  });
+}
+
+async function handleWelfareCheckIn(env: any, user: any) {
+  const today = dayKey();
+  const stats: any = await getUserStats(env, user.id);
+  const last = String(stats?.last_check_in_date || '');
+  if (last === today) return fail('今天已经签到过了');
+
+  const continuousDays = last === dayKey(1) ? Number(stats?.continuous_days || 0) + 1 : 1;
+  const reward = CHECK_IN_REWARDS[(continuousDays - 1) % CHECK_IN_REWARDS.length];
+  const expireAt = dayKey(-WELFARE_COIN_DAYS);
+  const now = new Date().toISOString();
+
+  try {
+    await env.DB.prepare(
+      'INSERT INTO check_ins (user_id, check_in_date, reward_coins, created_at) VALUES (?1,?2,?3,?4)',
+    )
+      .bind(user.id, today, reward, now)
+      .run();
+  } catch {
+    return fail('今天已经签到过了');
+  }
+
+  await env.DB.prepare(
+    'UPDATE user_stats SET continuous_days = ?1, last_check_in_date = ?2, welfare_coins = welfare_coins + ?3, coins_expire_at = ?4, lottery_chances = lottery_chances + 1, updated_at = ?5 WHERE user_id = ?6',
+  )
+    .bind(continuousDays, today, reward, expireAt, now, user.id)
+    .run();
+  await env.DB.prepare('UPDATE users SET coins = coins + ?1 WHERE id = ?2').bind(reward, user.id).run();
+  const me: any = await env.DB.prepare('SELECT coins FROM users WHERE id = ?1').bind(user.id).first();
+  await logCoins(
+    env,
+    user.id,
+    reward,
+    Number(me?.coins || 0),
+    'checkin',
+    `每日签到（连续 ${continuousDays} 天）`,
+  );
+
+  const updated: any = await env.DB.prepare(
+    'SELECT welfare_coins, lottery_chances FROM user_stats WHERE user_id = ?1',
+  )
+    .bind(user.id)
+    .first();
+  return json({
+    ok: true,
+    reward,
+    continuousDays,
+    balance: Number(me?.coins || 0),
+    welfareCoins: Number(updated?.welfare_coins || 0),
+    lotteryChances: Number(updated?.lottery_chances || 0),
+    coinsExpireAt: expireAt,
+  });
+}
+
+async function handleWelfareLottery(env: any, user: any) {
+  const stats: any = await getUserStats(env, user.id);
+  if (Number(stats?.lottery_chances || 0) <= 0) return fail('抽奖次数不足，先去签到吧');
+
+  const rates = await getLotteryRates(env);
+  const total = rates.reduce((sum, r) => sum + r.rate, 0);
+  if (total <= 0) return fail('抽奖概率未配置', 500);
+
+  let roll = Math.random() * total;
+  let prize = rates[rates.length - 1].coins;
+  for (const r of rates) {
+    roll -= r.rate;
+    if (roll < 0) {
+      prize = r.coins;
+      break;
+    }
+  }
+
+  const now = new Date().toISOString();
+  // 条件更新防止并发把次数扣成负数
+  const upd: any = await env.DB.prepare(
+    'UPDATE user_stats SET lottery_chances = lottery_chances - 1, updated_at = ?1 WHERE user_id = ?2 AND lottery_chances > 0',
+  )
+    .bind(now, user.id)
+    .run();
+  if (!upd?.meta?.changes) return fail('抽奖次数不足，先去签到吧');
+
+  await env.DB.prepare(
+    'INSERT INTO lottery_records (user_id, prize_coins, created_at) VALUES (?1,?2,?3)',
+  )
+    .bind(user.id, prize, now)
+    .run();
+  await env.DB.prepare('UPDATE users SET coins = coins + ?1 WHERE id = ?2').bind(prize, user.id).run();
+  const me: any = await env.DB.prepare('SELECT coins FROM users WHERE id = ?1').bind(user.id).first();
+  await logCoins(env, user.id, prize, Number(me?.coins || 0), 'lottery', `福利抽奖获得 ${prize} 币`);
+
+  const updated: any = await env.DB.prepare(
+    'SELECT lottery_chances FROM user_stats WHERE user_id = ?1',
+  )
+    .bind(user.id)
+    .first();
+  return json({
+    ok: true,
+    prize,
+    balance: Number(me?.coins || 0),
+    lotteryChances: Number(updated?.lottery_chances || 0),
+  });
+}
+
 // ---------- 点赞 / 收藏 ----------
 async function handleToggleLike(env: any, user: any, id: string) {
   const exists: any = await env.DB.prepare(
@@ -3481,6 +3680,22 @@ export const onRequest = async (ctx: any): Promise<Response> => {
       const user = await getSessionUser(env, request);
       if (!user) return fail('请先登录', 401);
       return await handleCoinLogs(env, user, url);
+    }
+
+    if (path === '/welfare' && method === 'GET') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleWelfareStatus(env, user);
+    }
+    if (path === '/welfare/check-in' && method === 'POST') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleWelfareCheckIn(env, user);
+    }
+    if (path === '/welfare/lottery' && method === 'POST') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleWelfareLottery(env, user);
     }
 
     if (path === '/favorites' && method === 'GET') {

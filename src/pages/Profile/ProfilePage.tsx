@@ -5,6 +5,7 @@ import {
   Eye,
   Palette,
   Coins,
+  CalendarCheck,
   MessageCirclePlus,
   Shield,
   ChevronRight,
@@ -288,6 +289,12 @@ const MenuSection: React.FC<MenuSectionProps> = ({
       label="主题设置"
       onClick={onOpenTheme}
       rightText={themeLabel}
+    />
+    <div className="h-px bg-gray-50 dark:bg-white/5" />
+    <MenuRow
+      icon={<CalendarCheck className="h-4 w-4" />}
+      label="福利中心"
+      onClick={() => onNav('/welfare')}
     />
     <div className="h-px bg-gray-50 dark:bg-white/5" />
     <MenuRow

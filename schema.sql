@@ -250,3 +250,39 @@ CREATE TABLE IF NOT EXISTS visits (
   created_at INTEGER NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_visits_ip_date ON visits(ip_hash, date);
+
+-- 福利中心：签到 / 抽奖
+CREATE TABLE IF NOT EXISTS system_configs (
+  config_key TEXT PRIMARY KEY,
+  config_value TEXT NOT NULL
+);
+INSERT OR REPLACE INTO system_configs (config_key, config_value)
+VALUES ('lottery_rates', '{"6":28, "10":26, "20":14, "35":10, "40":6, "50":6, "100":5, "150":5}');
+
+CREATE TABLE IF NOT EXISTS check_ins (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id TEXT NOT NULL,
+  check_in_date DATE NOT NULL,
+  reward_coins INTEGER NOT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(user_id, check_in_date)
+);
+CREATE INDEX IF NOT EXISTS idx_check_ins_user ON check_ins(user_id, check_in_date);
+
+CREATE TABLE IF NOT EXISTS user_stats (
+  user_id TEXT PRIMARY KEY,
+  continuous_days INTEGER DEFAULT 0,
+  last_check_in_date DATE,
+  welfare_coins INTEGER DEFAULT 0,
+  coins_expire_at DATE,
+  lottery_chances INTEGER DEFAULT 0,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS lottery_records (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id TEXT NOT NULL,
+  prize_coins INTEGER NOT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_lottery_records_user ON lottery_records(user_id, id);

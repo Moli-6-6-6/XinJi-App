@@ -19,6 +19,7 @@ import EditProfilePage from './pages/Profile/EditProfilePage';
 import ChatHistoryPage from './pages/History/ChatHistoryPage';
 import RechargePage from './pages/Recharge/RechargePage';
 import ExpenseRecordPage from './pages/Recharge/ExpenseRecordPage';
+import WelfarePage from './pages/Welfare/WelfarePage';
 import FeedbackPage from './pages/Feedback/FeedbackPage';
 import AnnouncementListPage from './pages/Announcement/AnnouncementListPage';
 import AnnouncementDetailPage from './pages/Announcement/AnnouncementDetailPage';
@@ -242,6 +243,7 @@ const App = () => {
       <Route path="/profile/edit" element={<EditProfilePage />} />
       <Route path="/recharge" element={<RechargePage />} />
       <Route path="/recharge/expense" element={<ExpenseRecordPage />} />
+      <Route path="/welfare" element={<RequireAuth><WelfarePage /></RequireAuth>} />
       <Route path="/feedback" element={<FeedbackPage />} />
       <Route path="/announcements" element={<AnnouncementListPage />} />
       <Route path="/announcements/:id" element={<AnnouncementDetailPage />} />

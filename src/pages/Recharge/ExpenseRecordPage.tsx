@@ -16,6 +16,8 @@ const KIND_STYLE: Record<string, { label: string; className: string }> = {
   recharge: { label: '充值', className: 'bg-emerald-100 text-emerald-700' },
   chat: { label: '消费', className: 'bg-rose-100 text-rose-600' },
   gift: { label: '赠送', className: 'bg-amber-100 text-amber-700' },
+  checkin: { label: '签到', className: 'bg-emerald-100 text-emerald-700' },
+  lottery: { label: '抽奖', className: 'bg-rose-100 text-rose-600' },
   adjust: { label: '调整', className: 'bg-sky-100 text-sky-700' },
 };
 
