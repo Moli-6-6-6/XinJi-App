@@ -127,6 +127,8 @@ const CommunityPage: React.FC = () => {
   const [composerOpen, setComposerOpen] = useState(false);
   // 键盘高度：发布面板贴着键盘走，避免被键盘盖住
   const [kbHeight, setKbHeight] = useState(0);
+  const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
+  const [previewImage, setPreviewImage] = useState<string | null>(null);
 
   useEffect(() => {
     let showHandle: { remove: () => void } | undefined;
@@ -334,8 +336,12 @@ const CommunityPage: React.FC = () => {
     }
   };
 
-  const handleDeletePost = async (id: string) => {
-    if (!window.confirm('确定删除这条动态？评论也会一起删除。')) return;
+  const handleDeletePost = (id: string) => setDeleteTarget(id);
+
+  const confirmDeletePost = async () => {
+    const id = deleteTarget;
+    if (!id) return;
+    setDeleteTarget(null);
     try {
       const res = await fetch(`/api/feed/${encodeURIComponent(id)}`, {
         method: 'DELETE',
@@ -554,7 +560,8 @@ const CommunityPage: React.FC = () => {
                       src={src}
                       alt={`图片${i + 1}`}
                       loading="lazy"
-                      className={`w-full rounded-xl object-cover ${
+                      onClick={() => setPreviewImage(src)}
+                      className={`w-full cursor-zoom-in rounded-xl object-cover ${
                         post.images.length === 1 ? 'max-h-[70vh]' : 'aspect-square'
                       }`}
                     />
@@ -675,6 +682,57 @@ const CommunityPage: React.FC = () => {
           ))
         )}
       </main>
+
+      {previewImage && (
+        <div
+          className="fixed inset-0 z-[110] flex items-center justify-center bg-black/90"
+          onClick={() => setPreviewImage(null)}
+        >
+          <img
+            src={previewImage}
+            alt="预览"
+            className="max-h-[90vh] max-w-full object-contain"
+            onClick={(e) => e.stopPropagation()}
+          />
+          <button
+            type="button"
+            aria-label="关闭预览"
+            onClick={() => setPreviewImage(null)}
+            className="absolute right-4 top-4 flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-2xl leading-none text-white"
+          >
+            ×
+          </button>
+        </div>
+      )}
+
+      {deleteTarget && (
+        <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/50 px-6">
+          <div className="w-full max-w-sm rounded-3xl bg-white p-6 dark:bg-gray-800">
+            <h3 className="text-center text-base font-bold text-gray-900 dark:text-gray-100">
+              删除这条动态？
+            </h3>
+            <p className="mt-2 text-center text-xs leading-6 text-gray-500 dark:text-gray-400">
+              评论也会一起删除，且无法恢复。
+            </p>
+            <div className="mt-5 flex gap-3">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                className="h-11 flex-1 rounded-full bg-gray-100 text-sm font-medium text-gray-600 active:scale-[0.98] dark:bg-gray-700 dark:text-gray-200"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={() => void confirmDeletePost()}
+                className="h-11 flex-1 rounded-full bg-red-500 text-sm font-medium text-white active:scale-[0.98]"
+              >
+                删除
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {composerOpen && (
         <div

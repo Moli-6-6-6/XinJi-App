@@ -5,7 +5,8 @@ import { toast } from 'sonner';
 import { useAuth } from '@client/src/contexts/AuthContext';
 import { uploadImage } from '@client/src/lib/upload';
 import AvatarCropModal from '@client/src/components/AvatarCropModal';
-import { DEFAULT_EMAIL_SUFFIX, EMAIL_SUFFIXES, buildEmail } from '@client/src/lib/email-suffix';
+import { DEFAULT_EMAIL_SUFFIX, buildEmail } from '@client/src/lib/email-suffix';
+import EmailSuffixSelect from '@client/src/components/EmailSuffixSelect';
 
 const EditProfilePage: React.FC = () => {
   const navigate = useNavigate();
@@ -18,7 +19,6 @@ const EditProfilePage: React.FC = () => {
   const [nickname, setNickname] = useState(user?.nickname ?? '');
   const [avatarUrl, setAvatarUrl] = useState<string | null>(user?.avatarUrl ?? null);
   const [uploading, setUploading] = useState(false);
-  const [saving, setSaving] = useState(false);
   const [cropFile, setCropFile] = useState<File | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -73,7 +73,9 @@ const EditProfilePage: React.FC = () => {
       const url = await uploadImage(file, {}, 'avatar');
       if (!url) throw new Error('上传失败，请重试');
       setAvatarUrl(url);
-      toast.success('头像已上传，记得点保存');
+      if (await patchProfile({ avatarUrl: url })) {
+        toast.success('头像已更新');
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '上传失败');
     } finally {
@@ -81,32 +83,36 @@ const EditProfilePage: React.FC = () => {
     }
   };
 
-  const handleSave = async () => {
-    if (!nickname.trim()) {
-      toast.error('昵称不能为空');
-      return;
-    }
-    setSaving(true);
+  const patchProfile = async (patch: Record<string, unknown>): Promise<boolean> => {
     try {
       const res = await fetch('/api/auth/profile', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
-        body: JSON.stringify({
-          nickname: nickname.trim(),
-          ...(avatarUrl ? { avatarUrl } : {}),
-        }),
+        body: JSON.stringify(patch),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.message || '保存失败');
       updateUser(data.user);
-      await refreshUser();
-      toast.success('保存成功');
-      navigate('/profile');
+      return true;
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '保存失败');
-    } finally {
-      setSaving(false);
+      return false;
+    }
+  };
+
+  // 昵称失焦即保存，页面上不再放「保存」按钮
+  const saveNickname = async () => {
+    const next = nickname.trim();
+    if (!next) {
+      setNickname(user?.nickname ?? '');
+      return;
+    }
+    if (next === (user?.nickname ?? '')) return;
+    if (await patchProfile({ nickname: next })) {
+      toast.success('昵称已保存');
+    } else {
+      setNickname(user?.nickname ?? '');
     }
   };
 
@@ -238,6 +244,7 @@ const EditProfilePage: React.FC = () => {
           <input
             value={nickname}
             onChange={(e) => setNickname(e.target.value)}
+            onBlur={() => void saveNickname()}
             placeholder="请输入昵称"
             maxLength={20}
             className="min-w-0 flex-1 bg-transparent text-sm text-gray-900 placeholder:text-gray-300 focus:outline-none"
@@ -267,16 +274,6 @@ const EditProfilePage: React.FC = () => {
           </button>
         </div>
       </section>
-
-      <div className="px-4 pt-5">
-        <button
-          onClick={handleSave}
-          disabled={saving}
-          className="w-full rounded-2xl bg-red-500 py-3.5 text-sm font-semibold text-white shadow-md shadow-red-200 transition active:scale-[0.98] disabled:opacity-60"
-        >
-          {saving ? '保存中…' : '保存'}
-        </button>
-      </div>
 
       <section className="mt-6 bg-white">
         <div className="flex items-center gap-2 border-b border-gray-50 px-4 py-3">
@@ -357,17 +354,11 @@ const EditProfilePage: React.FC = () => {
                 placeholder="邮箱账号（只填 @ 前面）"
                 className="min-w-0 flex-1 rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-900 outline-none placeholder:text-gray-400 focus:border-red-400"
               />
-              <select
+              <EmailSuffixSelect
                 value={bindSuffix}
-                onChange={(e) => setBindSuffix(e.target.value)}
-                className="w-[120px] shrink-0 rounded-xl border border-gray-200 bg-white px-2 py-2.5 text-sm text-gray-900 outline-none focus:border-red-400"
-              >
-                {EMAIL_SUFFIXES.map((suffix) => (
-                  <option key={suffix} value={suffix}>
-                    {suffix}
-                  </option>
-                ))}
-              </select>
+                onChange={setBindSuffix}
+                className="w-[120px] shrink-0 py-2.5"
+              />
             </div>
 
             <div className="mt-2 flex gap-2">

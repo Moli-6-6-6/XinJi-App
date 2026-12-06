@@ -3,7 +3,8 @@ import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { Eye, EyeOff, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@client/src/contexts/AuthContext';
-import { DEFAULT_EMAIL_SUFFIX, EMAIL_SUFFIXES, buildEmail } from '@client/src/lib/email-suffix';
+import { DEFAULT_EMAIL_SUFFIX, buildEmail } from '@client/src/lib/email-suffix';
+import EmailSuffixSelect from '@client/src/components/EmailSuffixSelect';
 
 const REMEMBER_KEY = 'xj_remember_account';
 
@@ -282,17 +283,11 @@ export default function LoginPage() {
                   placeholder="邮箱账号（只填 @ 前面的部分）"
                   className="min-w-0 flex-1 rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-900 outline-none placeholder:text-gray-400 focus:border-red-400"
                 />
-                <select
+                <EmailSuffixSelect
                   value={fpSuffix}
-                  onChange={(event) => setFpSuffix(event.target.value)}
-                  className="w-[120px] shrink-0 rounded-xl border border-gray-200 bg-white px-2 py-2.5 text-sm text-gray-900 outline-none focus:border-red-400"
-                >
-                  {EMAIL_SUFFIXES.map((suffix) => (
-                    <option key={suffix} value={suffix}>
-                      {suffix}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setFpSuffix}
+                  className="w-[120px] shrink-0 py-2.5"
+                />
               </div>
 
               <div className="flex gap-2">
