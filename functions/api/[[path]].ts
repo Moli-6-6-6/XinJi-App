@@ -114,7 +114,7 @@ async function getSessionUser(env: any, request: Request, allowBanned = false) {
   const token = cookieValue(request, COOKIE);
   if (!token) return null;
   const row: any = await env.DB.prepare(
-    'SELECT s.token_hash, s.expires_at, u.id, u.short_id, u.nickname, u.role, u.coins, u.last_seen_at, u.status, u.avatar_url, u.signature FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?1',
+    'SELECT s.token_hash, s.expires_at, u.id, u.short_id, u.nickname, u.role, u.coins, u.last_seen_at, u.status, u.avatar_url, u.signature, u.email FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?1',
   )
     .bind(await sha256(token))
     .first();
