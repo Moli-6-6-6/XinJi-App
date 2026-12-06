@@ -2658,6 +2658,7 @@ async function handleWelfareCheckIn(env: any, user: any) {
     ok: true,
     reward,
     continuousDays,
+    lotteryGain,
     balance: Number(me?.coins || 0),
     welfareCoins: Number(updated?.welfare_coins || 0),
     lotteryChances: Number(updated?.lottery_chances || 0),

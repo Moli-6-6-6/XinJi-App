@@ -65,6 +65,7 @@ const WelfarePage: React.FC = () => {
   const [adClaiming, setAdClaiming] = useState(false);
   const [adCooldown, setAdCooldown] = useState(0);
   const [adCanClose, setAdCanClose] = useState(false);
+  const [adCountdown, setAdCountdown] = useState(0);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const playerRef = useRef<ReturnType<typeof fluidPlayer> | null>(null);
   const adSettledRef = useRef(false);
@@ -177,6 +178,7 @@ const WelfarePage: React.FC = () => {
     }
     adSettledRef.current = false;
     setAdCanClose(false);
+    setAdCountdown(0);
     setAdModalOpen(true);
   };
 
@@ -210,18 +212,7 @@ const WelfarePage: React.FC = () => {
       },
     });
     playerRef.current = player;
-    // 广告播放进度达到 95% 后才允许显示关闭按钮
-    const progressTimer = window.setInterval(() => {
-      const el = videoRef.current;
-      if (!el) return;
-      const duration = Number(el.duration);
-      if (Number.isFinite(duration) && duration > 0 && el.currentTime / duration >= 0.95) {
-        setAdCanClose(true);
-        window.clearInterval(progressTimer);
-      }
-    }, 500);
     return () => {
-      window.clearInterval(progressTimer);
       try {
         player.destroy();
       } catch {
@@ -230,6 +221,33 @@ const WelfarePage: React.FC = () => {
       playerRef.current = null;
     };
   }, [adModalOpen, claimAdReward, dismissAd]);
+
+  // 广告倒计时：接管播放器自带的跳过按钮，倒计时结束前只显示剩余秒数
+  useEffect(() => {
+    if (!adModalOpen) return;
+    const startedAt = Date.now();
+    const timer = window.setInterval(() => {
+      const videos = Array.from(document.querySelectorAll<HTMLVideoElement>('video'));
+      const playing = videos.find(
+        (v) => !v.paused && !v.ended && Number.isFinite(v.duration) && v.duration > 0,
+      );
+      if (playing) {
+        const left = Math.max(0, Math.ceil(playing.duration - playing.currentTime));
+        setAdCountdown(left);
+        if (left <= 0) {
+          setAdCanClose(true);
+          window.clearInterval(timer);
+        }
+        return;
+      }
+      // 广告迟迟不开始，给个兜底提示，别让用户卡在黑屏
+      if (Date.now() - startedAt > 15000) {
+        dismissAd('广告加载失败，请稍后再试', true);
+        window.clearInterval(timer);
+      }
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [adModalOpen, dismissAd]);
 
   const handleCheckIn = async () => {
     if (!status || status.todayChecked || checkingIn) return;
@@ -256,7 +274,11 @@ const WelfarePage: React.FC = () => {
             }
           : prev,
       );
-      toast.success(`签到成功，随机获得 ${data.reward} 币`);
+      if (Number(data.lotteryGain) > 0) {
+        toast.success(`连签 ${data.continuousDays} 天，获得 1 次抽奖机会！`);
+      } else {
+        toast.success(`签到成功，随机获得 ${data.reward} 币`);
+      }
       await refreshUser();
       void load();
     } catch (err) {
@@ -315,6 +337,7 @@ const WelfarePage: React.FC = () => {
       : status.continuousDays % cycle
     : 0;
   const todayIndex = status && !status.todayChecked ? status.continuousDays % cycle : -1;
+  const streakInCycle = status?.continuousDays ? ((status.continuousDays - 1) % cycle) + 1 : 0;
   const adRemaining = status?.adViewsRemaining ?? 10;
   // 8 个奖项 + 中间「抽奖」按钮 = 九宫格
   const rateList = status?.rates || [];
@@ -409,8 +432,12 @@ const WelfarePage: React.FC = () => {
               ? '今日已签到'
               : checkingIn
                 ? '签到中…'
-                : '立即签到，随机领 5~15 币 + 1 次抽奖'}
+                : '立即签到，随机领 5~15 币'}
           </button>
+
+          <p className="mt-2 text-center text-[11px] text-gray-400">
+            连续签到 7 天送 1 次抽奖 · 已连签 {streakInCycle}/7 天
+          </p>
         </div>
       </section>
 
@@ -524,6 +551,22 @@ const WelfarePage: React.FC = () => {
 
       {adModalOpen && (
         <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black">
+          <div className="aspect-video w-full max-w-4xl bg-black">
+            <video ref={videoRef} className="h-full w-full" playsInline controls>
+              {/* 仅占位：preRoll 广告结束即关闭并销毁，不会播放主视频 */}
+              <source src="/ad-placeholder.mp4" type="video/mp4" />
+            </video>
+          </div>
+
+          {/* 倒计时遮罩：盖住播放器自带的跳过/关闭按钮，防止提前关掉 */}
+          {!adCanClose && (
+            <div className="absolute inset-0 z-[125] flex items-start justify-end p-4">
+              <span className="rounded-full bg-black/70 px-3 py-1.5 text-xs font-medium text-white">
+                {adCountdown > 0 ? `广告还剩 ${adCountdown}s` : '广告加载中…'}
+              </span>
+            </div>
+          )}
+
           {adCanClose && (
             <button
               onClick={() => {
@@ -535,12 +578,7 @@ const WelfarePage: React.FC = () => {
               <X className="h-6 w-6" />
             </button>
           )}
-          <div className="aspect-video w-full max-w-4xl bg-black">
-            <video ref={videoRef} className="h-full w-full" playsInline controls>
-              {/* 仅占位：preRoll 广告结束即关闭并销毁，不会播放主视频 */}
-              <source src="/ad-placeholder.mp4" type="video/mp4" />
-            </video>
-          </div>
+
           <p className="absolute bottom-6 left-0 right-0 text-center text-xs text-white/70">
             完整观看广告后可获得奖励
           </p>

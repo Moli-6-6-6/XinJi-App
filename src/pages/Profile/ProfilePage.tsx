@@ -279,19 +279,6 @@ const MenuSection: React.FC<MenuSectionProps> = ({
 }) => (
   <section className="mx-3 overflow-hidden rounded-2xl bg-white dark:bg-gray-800">
     <MenuRow
-      icon={<Heart className="h-4 w-4" />}
-      label="收藏与浏览"
-      onClick={() => onNav('/history')}
-    />
-    <div className="h-px bg-gray-50 dark:bg-white/5" />
-    <MenuRow
-      icon={<Palette className="h-4 w-4" />}
-      label="主题设置"
-      onClick={onOpenTheme}
-      rightText={themeLabel}
-    />
-    <div className="h-px bg-gray-50 dark:bg-white/5" />
-    <MenuRow
       icon={<CalendarCheck className="h-4 w-4" />}
       label="每日签到"
       onClick={() => onNav('/welfare')}
@@ -302,6 +289,19 @@ const MenuSection: React.FC<MenuSectionProps> = ({
       label="充值中心"
       onClick={() => onNav('/recharge')}
       rightText={balance.toLocaleString()}
+    />
+    <div className="h-px bg-gray-50 dark:bg-white/5" />
+    <MenuRow
+      icon={<Heart className="h-4 w-4" />}
+      label="收藏浏览"
+      onClick={() => onNav('/history')}
+    />
+    <div className="h-px bg-gray-50 dark:bg-white/5" />
+    <MenuRow
+      icon={<Palette className="h-4 w-4" />}
+      label="主题设置"
+      onClick={onOpenTheme}
+      rightText={themeLabel}
     />
     <div className="h-px bg-gray-50 dark:bg-white/5" />
     <MenuRow
