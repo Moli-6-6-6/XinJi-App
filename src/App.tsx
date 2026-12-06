@@ -143,6 +143,66 @@ const VersionCheck = () => {
   );
 };
 
+/** 老用户（还没绑定邮箱）登录后提示一次，可跳过 */
+const EmailBindTip = () => {
+  const { user } = useAuth();
+  const navigate = useNavigate();
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    if (!user || user.hasEmail !== false) return;
+    try {
+      if (localStorage.getItem(`email_tip_dismissed_${user.id}`) === '1') return;
+    } catch {
+      /* ignore */
+    }
+    setOpen(true);
+  }, [user]);
+
+  if (!open || !user) return null;
+
+  const dismiss = () => {
+    try {
+      localStorage.setItem(`email_tip_dismissed_${user.id}`, '1');
+    } catch {
+      /* ignore */
+    }
+    setOpen(false);
+  };
+
+  return (
+    <div className="fixed inset-0 z-[95] flex items-center justify-center bg-black/50 px-6">
+      <div className="w-full max-w-sm rounded-3xl bg-white p-6 shadow-xl dark:bg-gray-800">
+        <h3 className="text-center text-base font-bold text-gray-900 dark:text-gray-100">
+          绑定邮箱，账号更安全
+        </h3>
+        <p className="mt-3 text-center text-xs leading-6 text-gray-500 dark:text-gray-400">
+          绑定后可以用邮箱登录，忘记密码也能自己找回。
+          <br />
+          不绑定不影响正常使用，随时可以跳过。
+        </p>
+        <div className="mt-5 flex gap-3">
+          <button
+            onClick={dismiss}
+            className="h-11 flex-1 rounded-full bg-gray-100 text-sm font-medium text-gray-600 active:scale-[0.98] dark:bg-gray-700 dark:text-gray-200"
+          >
+            以后再说
+          </button>
+          <button
+            onClick={() => {
+              dismiss();
+              navigate('/profile/edit');
+            }}
+            className="h-11 flex-1 rounded-full bg-black text-sm font-medium text-white active:scale-[0.98] dark:bg-gray-100 dark:text-gray-900"
+          >
+            去绑定
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 const App = () => {
   const navigate = useNavigate();
   const location = useLocation();
@@ -215,6 +275,7 @@ const App = () => {
   return (
     <>
       <VersionCheck />
+      <EmailBindTip />
       <AdminAlert />
       <UserNoticeGate />
       <Routes>

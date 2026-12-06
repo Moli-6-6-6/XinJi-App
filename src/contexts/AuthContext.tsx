@@ -7,6 +7,8 @@ export interface AuthUser {
   nickname: string;
   avatarUrl?: string;
   signature?: string;
+  email?: string;
+  hasEmail?: boolean;
   gender?: string; // 允许任意值，原 'male' | 'female' | 'other' | 'unknown'
   birthday?: string;
   coins: number;

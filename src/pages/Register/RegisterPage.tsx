@@ -1,7 +1,8 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { ArrowLeft, Eye, EyeOff, Gift } from 'lucide-react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
+import { DEFAULT_EMAIL_SUFFIX, EMAIL_SUFFIXES, buildEmail } from '@client/src/lib/email-suffix';
 
 export default function RegisterPage() {
   const navigate = useNavigate();
@@ -15,6 +16,43 @@ export default function RegisterPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [contactOpen, setContactOpen] = useState(false);
+  const [emailLocal, setEmailLocal] = useState('');
+  const [emailSuffix, setEmailSuffix] = useState(DEFAULT_EMAIL_SUFFIX);
+  const [emailCode, setEmailCode] = useState('');
+  const [codeSending, setCodeSending] = useState(false);
+  const [cooldown, setCooldown] = useState(0);
+
+  const fullEmail = buildEmail(emailLocal, emailSuffix);
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const timer = window.setInterval(() => setCooldown((n) => (n > 0 ? n - 1 : 0)), 1000);
+    return () => window.clearInterval(timer);
+  }, [cooldown]);
+
+  const handleSendCode = async () => {
+    if (codeSending || cooldown > 0) return;
+    if (!fullEmail || !fullEmail.includes('@')) {
+      toast.error('请输入邮箱账号');
+      return;
+    }
+    setCodeSending(true);
+    try {
+      const res = await fetch('/api/auth/send-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: fullEmail, purpose: 'register' }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.message || '发送失败');
+      toast.success('验证码已发送，请查收邮箱（含垃圾箱）');
+      setCooldown(Number(data?.cooldown) || 60);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '发送失败');
+    } finally {
+      setCodeSending(false);
+    }
+  };
 
   const handleRegister = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -26,6 +64,14 @@ export default function RegisterPage() {
     }
     if (!nickname.trim()) {
       toast.error('请输入昵称');
+      return;
+    }
+    if (!fullEmail || !fullEmail.includes('@')) {
+      toast.error('请输入邮箱账号');
+      return;
+    }
+    if (!emailCode.trim()) {
+      toast.error('请输入邮箱验证码');
       return;
     }
     if (password.length < 6) {
@@ -40,7 +86,13 @@ export default function RegisterPage() {
       const res = await fetch('/api/auth/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code, nickname: nickname.trim(), password }),
+        body: JSON.stringify({
+          code,
+          nickname: nickname.trim(),
+          password,
+          email: fullEmail,
+          emailCode: emailCode.trim(),
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -122,6 +174,48 @@ export default function RegisterPage() {
             autoComplete="nickname"
             className="w-full rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm text-gray-900 outline-none transition placeholder:text-gray-400 focus:border-red-400 focus:ring-4 focus:ring-red-100"
           />
+
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={emailLocal}
+              onChange={(event) => setEmailLocal(event.target.value.trim())}
+              placeholder="邮箱账号（只填 @ 前面的部分）"
+              autoComplete="email"
+              className="min-w-0 flex-1 rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm text-gray-900 outline-none transition placeholder:text-gray-400 focus:border-red-400 focus:ring-4 focus:ring-red-100"
+            />
+            <select
+              value={emailSuffix}
+              onChange={(event) => setEmailSuffix(event.target.value)}
+              className="w-[130px] shrink-0 rounded-xl border border-gray-200 bg-white px-2 py-3 text-sm text-gray-900 outline-none focus:border-red-400"
+            >
+              {EMAIL_SUFFIXES.map((suffix) => (
+                <option key={suffix} value={suffix}>
+                  {suffix}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={emailCode}
+              onChange={(event) => setEmailCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
+              placeholder="邮箱验证码"
+              inputMode="numeric"
+              maxLength={6}
+              className="min-w-0 flex-1 rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm text-gray-900 outline-none transition placeholder:text-gray-400 focus:border-red-400 focus:ring-4 focus:ring-red-100"
+            />
+            <button
+              type="button"
+              onClick={() => void handleSendCode()}
+              disabled={codeSending || cooldown > 0}
+              className="w-[130px] shrink-0 rounded-xl bg-red-600 py-3 text-sm font-medium text-white transition active:scale-[0.98] disabled:opacity-50"
+            >
+              {cooldown > 0 ? `${cooldown}s 后重发` : codeSending ? '发送中…' : '获取验证码'}
+            </button>
+          </div>
 
           <div className="relative">
             <input

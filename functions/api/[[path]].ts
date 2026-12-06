@@ -2,6 +2,8 @@
 // 路由：/api/auth/*、/api/invites/*、/api/chat、/api/health
 // 说明：模型 Key 只存在 Cloudflare 环境变量里，前端永远拿不到。
 
+import { connect } from 'cloudflare:sockets';
+
 const COOKIE = 'xj_session';
 const PBKDF2_ITER = 10000;
 const SESSION_MS = 30 * 24 * 60 * 60 * 1000;
@@ -139,6 +141,8 @@ const toUser = (row: any) => ({
   coins: Number(row.coins || 0),
   avatarUrl: row.avatar_url || undefined,
   signature: row.signature || undefined,
+  email: row.email || '',
+  hasEmail: Boolean(row.email),
 });
 
 async function createSession(env: any, userId: string): Promise<string> {
@@ -149,16 +153,320 @@ async function createSession(env: any, userId: string): Promise<string> {
   return token;
 }
 
+// ---------- 临时工具：QQ SMTP 连通性测试（验证完可删） ----------
+async function handleMailTest(env: any) {
+  const host = 'smtp.qq.com';
+  const port = 465;
+  const mailUser = String(env.QQ_EMAIL || '');
+  const mailPass = String(env.QQ_AUTH_CODE || '');
+  if (!mailUser || !mailPass) {
+    return json({ ok: false, stage: 'env', error: 'QQ_EMAIL / QQ_AUTH_CODE 未配置' }, 500);
+  }
+
+  const steps: string[] = [];
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  const started = Date.now();
+
+  let sock: any;
+  try {
+    sock = connect({ hostname: host, port }, { secureTransport: 'on' });
+  } catch (e: any) {
+    return json({ ok: false, stage: 'connect', error: String(e?.message || e), ms: Date.now() - started });
+  }
+
+  const reader = sock.readable.getReader();
+  const writer = sock.writable.getWriter();
+  let closed = false;
+
+  const readOnce = async (): Promise<string> => {
+    const { value, done } = await reader.read();
+    if (done) {
+      closed = true;
+      return '';
+    }
+    return decoder.decode(value);
+  };
+
+  const waitFor = async (pred: (s: string) => boolean, timeoutMs = 8000): Promise<string> => {
+    const begin = Date.now();
+    const acc: string[] = [];
+    while (!closed && Date.now() - begin < timeoutMs) {
+      const chunk = await Promise.race([
+        readOnce(),
+        new Promise<string>((resolve) => setTimeout(() => resolve(''), 1500)),
+      ]);
+      if (!chunk) continue;
+      acc.push(chunk);
+      const text = acc.join('');
+      if (pred(text)) return text;
+    }
+    return acc.join('');
+  };
+
+  const send = async (line: string) => {
+    await writer.write(encoder.encode(line + '\r\n'));
+  };
+
+  try {
+    const greet = await waitFor((s) => /\d{3}[ -]/.test(s));
+    steps.push('greet: ' + greet.replace(/\s+/g, ' ').trim().slice(0, 60));
+    if (!/^2\d\d/.test(greet.trim())) {
+      return json({ ok: false, stage: 'greet', steps, ms: Date.now() - started });
+    }
+
+    await send('EHLO smtp.qq.com');
+    const ehlo = await waitFor((s) => /250[ -]/.test(s));
+    steps.push('ehlo: ' + ehlo.replace(/\s+/g, ' ').trim().slice(0, 40));
+
+    await send('AUTH LOGIN');
+    const a1 = await waitFor((s) => s.includes('334'));
+    steps.push('auth-user-prompt: ' + a1.replace(/\s+/g, ' ').trim().slice(0, 30));
+
+    await send(btoa(mailUser));
+    const a2 = await waitFor((s) => s.includes('334'));
+    steps.push('auth-pass-prompt: ' + a2.replace(/\s+/g, ' ').trim().slice(0, 30));
+
+    await send(btoa(mailPass));
+    const a3 = await waitFor((s) => /^\s*\d{3}[ -]/m.test(s) || /\d{3}[ -]/.test(s), 12000);
+    steps.push('auth-result: ' + a3.replace(/\s+/g, ' ').trim().slice(0, 60));
+
+    const ok = a3.includes('235');
+    await send('QUIT');
+    return json({
+      ok,
+      stage: ok ? 'auth-success' : 'auth-failed',
+      account: mailUser.replace(/^(.)(.*)(@.*)$/, (_m, a, b, c) => a + '*'.repeat(Math.min(3, b.length)) + c),
+      steps,
+      ms: Date.now() - started,
+    });
+  } catch (e: any) {
+    return json({
+      ok: false,
+      stage: 'conversation',
+      error: String(e?.message || e),
+      steps,
+      ms: Date.now() - started,
+    });
+  } finally {
+    try {
+      await writer.close();
+    } catch {
+      /* ignore */
+    }
+    try {
+      await reader.cancel();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+// ---------- 邮箱验证码 ----------
+const OTP_TTL_MS = 5 * 60 * 1000;
+const OTP_COOLDOWN_MS = 60 * 1000;
+const OTP_DAILY_LIMIT = 10;
+const OTP_MAX_ATTEMPTS = 5;
+
+function utf8ToBase64(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  let binary = '';
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary);
+}
+
+function normalizeEmail(raw: unknown): string {
+  return String(raw || '').trim().toLowerCase();
+}
+
+function isEmailLike(value: string): boolean {
+  return /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(value);
+}
+
+/** 通过 QQ 邮箱 SMTP 发一封信（465 隐式 TLS） */
+async function sendMail(env: any, to: string, subject: string, body: string): Promise<void> {
+  const mailUser = String(env.QQ_EMAIL || '');
+  const mailPass = String(env.QQ_AUTH_CODE || '');
+  if (!mailUser || !mailPass) throw new Error('邮件服务未配置');
+
+  const sock: any = connect({ hostname: 'smtp.qq.com', port: 465 }, { secureTransport: 'on' });
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  const reader = sock.readable.getReader();
+  const writer = sock.writable.getWriter();
+  let closed = false;
+
+  const readChunk = async (): Promise<string> => {
+    const { value, done } = await reader.read();
+    if (done) {
+      closed = true;
+      return '';
+    }
+    return decoder.decode(value);
+  };
+
+  const expect = async (codes: string[], timeoutMs = 12000): Promise<string> => {
+    const begin = Date.now();
+    let acc = '';
+    while (!closed && Date.now() - begin < timeoutMs) {
+      const chunk = await Promise.race([
+        readChunk(),
+        new Promise<string>((resolve) => setTimeout(() => resolve(''), 1200)),
+      ]);
+      if (!chunk) continue;
+      acc += chunk;
+      const lines = acc.split(/\r?\n/).filter(Boolean);
+      const last = lines[lines.length - 1] || '';
+      if (codes.some((code) => last.startsWith(code + ' ') || last.startsWith(code + '-'))) {
+        return acc;
+      }
+    }
+    throw new Error('SMTP 超时：' + acc.replace(/\s+/g, ' ').slice(0, 100));
+  };
+
+  const send = async (line: string) => {
+    await writer.write(encoder.encode(line + '\r\n'));
+  };
+
+  try {
+    await expect(['220']);
+    await send('EHLO smtp.qq.com');
+    await expect(['250']);
+    await send('AUTH LOGIN');
+    await expect(['334']);
+    await send(utf8ToBase64(mailUser));
+    await expect(['334']);
+    await send(utf8ToBase64(mailPass));
+    await expect(['235']);
+    await send(`MAIL FROM:<${mailUser}>`);
+    await expect(['250']);
+    await send(`RCPT TO:<${to}>`);
+    await expect(['250', '251']);
+    await send('DATA');
+    await expect(['354']);
+
+    const base64Body = utf8ToBase64(body).replace(/(.{76})/g, '$1\r\n');
+    const payload = [
+      `From: "心迹共鸣" <${mailUser}>`,
+      `To: <${to}>`,
+      `Subject: =?UTF-8?B?${utf8ToBase64(subject)}?=`,
+      `Date: ${new Date().toUTCString()}`,
+      'MIME-Version: 1.0',
+      'Content-Type: text/plain; charset=UTF-8',
+      'Content-Transfer-Encoding: base64',
+      '',
+      base64Body,
+      '.',
+    ].join('\r\n');
+    await writer.write(encoder.encode(payload + '\r\n'));
+    await expect(['250']);
+    await send('QUIT');
+  } finally {
+    try {
+      await writer.close();
+    } catch {
+      /* ignore */
+    }
+    try {
+      await reader.cancel();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+async function issueEmailCode(env: any, email: string, purpose: string): Promise<string> {
+  const code = String(Math.floor(100000 + Math.random() * 900000));
+  const id = 'ec_' + randomHex(8);
+  const now = Date.now();
+  await env.DB.prepare(
+    'INSERT INTO email_codes (id, email, code_hash, purpose, expires_at, created_at) VALUES (?1,?2,?3,?4,?5,?6)',
+  )
+    .bind(id, email, await sha256(code), purpose, now + OTP_TTL_MS, new Date(now).toISOString())
+    .run();
+  return code;
+}
+
+async function verifyEmailCode(env: any, email: string, purpose: string, code: string): Promise<boolean> {
+  const row: any = await env.DB.prepare(
+    'SELECT * FROM email_codes WHERE email = ?1 AND purpose = ?2 AND used = 0 ORDER BY created_at DESC LIMIT 1',
+  )
+    .bind(email, purpose)
+    .first();
+  if (!row) return false;
+  if (Number(row.expires_at) < Date.now()) return false;
+  if (Number(row.attempts) >= OTP_MAX_ATTEMPTS) return false;
+  const ok = (await sha256(code)) === String(row.code_hash);
+  await env.DB.prepare('UPDATE email_codes SET attempts = attempts + 1, used = ?1 WHERE id = ?2')
+    .bind(ok ? 1 : 0, row.id)
+    .run();
+  return ok;
+}
+
+async function handleSendCode(request: Request, env: any) {
+  const body: any = await request.json().catch(() => ({}));
+  const email = normalizeEmail(body?.email);
+  const purpose = String(body?.purpose || 'register');
+  if (!isEmailLike(email)) return fail('请输入正确的邮箱地址');
+  if (!['register', 'reset', 'bind'].includes(purpose)) return fail('参数错误');
+
+  const last: any = await env.DB.prepare(
+    'SELECT created_at FROM email_codes WHERE email = ?1 AND purpose = ?2 ORDER BY created_at DESC LIMIT 1',
+  )
+    .bind(email, purpose)
+    .first();
+  if (last?.created_at) {
+    const elapsed = Date.now() - Date.parse(String(last.created_at));
+    if (elapsed < OTP_COOLDOWN_MS) {
+      const wait = Math.ceil((OTP_COOLDOWN_MS - elapsed) / 1000);
+      return fail(`发送太频繁，请 ${wait} 秒后再试`, 429);
+    }
+  }
+
+  const since = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+  const count: any = await env.DB.prepare(
+    'SELECT COUNT(*) AS n FROM email_codes WHERE email = ?1 AND created_at >= ?2',
+  )
+    .bind(email, since)
+    .first();
+  if (Number(count?.n || 0) >= OTP_DAILY_LIMIT) {
+    return fail('该邮箱今日发送次数已达上限，请明天再试', 429);
+  }
+
+  const existing: any = await env.DB.prepare('SELECT id FROM users WHERE email = ?1').bind(email).first();
+  if (purpose === 'register' && existing) return fail('该邮箱已被注册，请直接登录', 409);
+  if (purpose === 'reset' && !existing) return fail('该邮箱还没有注册过', 404);
+  if (purpose === 'bind' && existing) return fail('该邮箱已被其他账号绑定', 409);
+
+  const code = await issueEmailCode(env, email, purpose);
+  try {
+    await sendMail(
+      env,
+      email,
+      '【心迹共鸣】邮箱验证码',
+      `你的验证码是：${code}\n\n5 分钟内有效，请勿转发给他人。\n如果不是你本人操作，请忽略这封邮件。`,
+    );
+  } catch (err) {
+    console.warn('[send mail]', err);
+    return fail('验证码发送失败，请稍后再试', 500);
+  }
+  return json({ ok: true, cooldown: 60 });
+}
+
 // ---------- 注册 ----------
 async function handleRegister(request: Request, env: any) {
   const body: any = await request.json().catch(() => ({}));
   const code = String(body.code || '').trim();
   const nickname = String(body.nickname || '').trim();
   const password = String(body.password || '');
+  const email = normalizeEmail(body.email);
+  const emailCode = String(body.emailCode || '').trim();
 
   if (!code) return fail('请输入邀请码');
   if (!nickname) return fail('请输入昵称');
   if (password.length < 6) return fail('密码至少 6 位');
+  if (!isEmailLike(email)) return fail('请输入正确的邮箱地址');
+  if (!emailCode) return fail('请输入邮箱验证码');
 
   const invite: any = await env.DB.prepare('SELECT status FROM invite_codes WHERE code = ?1')
     .bind(code)
@@ -171,6 +479,13 @@ async function handleRegister(request: Request, env: any) {
     .first();
   if (dup) return fail('昵称已被使用，请换一个', 409);
 
+  const emailDup: any = await env.DB.prepare('SELECT id FROM users WHERE email = ?1').bind(email).first();
+  if (emailDup) return fail('该邮箱已被注册，请直接登录', 409);
+
+  if (!(await verifyEmailCode(env, email, 'register', emailCode))) {
+    return fail('验证码错误或已过期，请重新获取', 400);
+  }
+
   const claim: any = await env.DB.prepare(
     "UPDATE invite_codes SET status='used', used_at=?1 WHERE code=?2 AND status='unused'",
   )
@@ -182,19 +497,20 @@ async function handleRegister(request: Request, env: any) {
   const salt = randomHex(16);
   const hash = await hashPassword(password, salt);
   const shortId = String(Math.floor(100000 + Math.random() * 900000));
+  const nowIso = new Date().toISOString();
 
   await env.DB.prepare(
-    'INSERT INTO users (id, short_id, nickname, password_hash, salt, role, coins, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)',
+    'INSERT INTO users (id, short_id, nickname, password_hash, salt, role, coins, created_at, email, email_verified_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)',
   )
-    .bind(id, shortId, nickname, hash, salt, 'user', 100, new Date().toISOString())
+    .bind(id, shortId, nickname, hash, salt, 'user', 100, nowIso, email, nowIso)
     .run();
   // 注册赠送 100 币，写进收支明细，别让用户觉得余额来路不明
   await logCoins(env, id, 100, 100, 'gift', '新用户注册赠送');
   await env.DB.prepare('UPDATE invite_codes SET used_by=?1 WHERE code=?2').bind(id, code).run();
-  await notifyAdmin(env, '新用户注册', `昵称：${nickname}\n短ID：${shortId}`, 3);
+  await notifyAdmin(env, '新用户注册', `昵称：${nickname}\n邮箱：${email}\n短ID：${shortId}`, 3);
 
   const token = await createSession(env, id);
-  return json({ user: { id, shortId, nickname, role: 'user', coins: 100 } }, 200, {
+  return json({ user: { id, shortId, nickname, role: 'user', coins: 100, email } }, 200, {
     'Set-Cookie': sessionCookie(token, SESSION_MS / 1000),
   });
 }
@@ -202,12 +518,13 @@ async function handleRegister(request: Request, env: any) {
 // ---------- 登录 ----------
 async function handleLogin(request: Request, env: any) {
   const body: any = await request.json().catch(() => ({}));
-  const nickname = String(body.nickname || '').trim();
+  const account = String(body.nickname || body.account || '').trim();
   const password = String(body.password || '');
-  if (!nickname || !password) return fail('请输入昵称和密码');
+  if (!account || !password) return fail('请输入昵称/邮箱和密码');
 
-  const row: any = await env.DB.prepare('SELECT * FROM users WHERE nickname = ?1')
-    .bind(nickname)
+  // 昵称或邮箱都能登录（邮箱统一转小写）
+  const row: any = await env.DB.prepare('SELECT * FROM users WHERE nickname = ?1 OR email = ?2')
+    .bind(account, account.toLowerCase())
     .first();
   if (!row) return fail('账号或密码错误', 401);
   if (row.status === 'banned') return fail('账号已被封禁，如有疑问请联系管理员', 403);
@@ -219,6 +536,60 @@ async function handleLogin(request: Request, env: any) {
   return json({ user: toUser(row) }, 200, {
     'Set-Cookie': sessionCookie(token, SESSION_MS / 1000),
   });
+}
+
+// ---------- 邮箱重置密码 ----------
+async function handleResetPassword(request: Request, env: any) {
+  const body: any = await request.json().catch(() => ({}));
+  const email = normalizeEmail(body.email);
+  const code = String(body.code || '').trim();
+  const password = String(body.password || '');
+  if (!isEmailLike(email)) return fail('请输入正确的邮箱地址');
+  if (!code) return fail('请输入验证码');
+  if (password.length < 6) return fail('密码至少 6 位');
+
+  const row: any = await env.DB.prepare('SELECT id, status FROM users WHERE email = ?1').bind(email).first();
+  if (!row) return fail('该邮箱还没有注册过', 404);
+  if (row.status === 'banned') return fail('账号已被封禁，如有疑问请联系管理员', 403);
+
+  if (!(await verifyEmailCode(env, email, 'reset', code))) {
+    return fail('验证码错误或已过期，请重新获取', 400);
+  }
+
+  const salt = randomHex(16);
+  const hash = await hashPassword(password, salt);
+  await env.DB.prepare('UPDATE users SET password_hash = ?1, salt = ?2 WHERE id = ?3')
+    .bind(hash, salt, row.id)
+    .run();
+  // 密码变更后踢掉所有旧登录态
+  await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1').bind(row.id).run();
+  return json({ ok: true });
+}
+
+// ---------- 绑定邮箱（需登录） ----------
+async function handleBindEmail(request: Request, env: any) {
+  const user = await getSessionUser(env, request);
+  if (!user) return fail('请先登录', 401);
+  const body: any = await request.json().catch(() => ({}));
+  const email = normalizeEmail(body.email);
+  const code = String(body.code || '').trim();
+  if (!isEmailLike(email)) return fail('请输入正确的邮箱地址');
+  if (!code) return fail('请输入验证码');
+
+  const dup: any = await env.DB.prepare('SELECT id FROM users WHERE email = ?1 AND id != ?2')
+    .bind(email, user.id)
+    .first();
+  if (dup) return fail('该邮箱已被其他账号绑定', 409);
+
+  if (!(await verifyEmailCode(env, email, 'bind', code))) {
+    return fail('验证码错误或已过期，请重新获取', 400);
+  }
+
+  const nowIso = new Date().toISOString();
+  await env.DB.prepare('UPDATE users SET email = ?1, email_verified_at = ?2 WHERE id = ?3')
+    .bind(email, nowIso, user.id)
+    .run();
+  return json({ ok: true, email });
 }
 
 // ---------- 退出 ----------
@@ -3261,6 +3632,9 @@ export const onRequest = async (ctx: any): Promise<Response> => {
 
     if (path === '/auth/register' && method === 'POST') return await handleRegister(request, env);
     if (path === '/auth/login' && method === 'POST') return await handleLogin(request, env);
+    if (path === '/auth/send-code' && method === 'POST') return await handleSendCode(request, env);
+    if (path === '/auth/reset-password' && method === 'POST') return await handleResetPassword(request, env);
+    if (path === '/auth/bind-email' && method === 'POST') return await handleBindEmail(request, env);
     if (path === '/auth/logout' && method === 'POST') return await handleLogout(request, env);
 
     if (path === '/auth/me' && method === 'GET') {
@@ -3304,7 +3678,7 @@ export const onRequest = async (ctx: any): Promise<Response> => {
         .run();
 
       const row: any = await env.DB.prepare(
-        'SELECT id, short_id, nickname, role, coins, avatar_url, signature FROM users WHERE id = ?1',
+        'SELECT id, short_id, nickname, role, coins, avatar_url, signature, email FROM users WHERE id = ?1',
       )
         .bind(user.id)
         .first();

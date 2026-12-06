@@ -1,12 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowLeft, Camera, KeyRound } from 'lucide-react';
+import { ArrowLeft, Camera, KeyRound, Mail } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@client/src/contexts/AuthContext';
 import { uploadImage } from '@client/src/lib/upload';
 import AvatarCropModal from '@client/src/components/AvatarCropModal';
-
-const MAX_SIGNATURE = 100;
+import { DEFAULT_EMAIL_SUFFIX, EMAIL_SUFFIXES, buildEmail } from '@client/src/lib/email-suffix';
 
 const EditProfilePage: React.FC = () => {
   const navigate = useNavigate();
@@ -17,7 +16,6 @@ const EditProfilePage: React.FC = () => {
   }, [user, navigate]);
 
   const [nickname, setNickname] = useState(user?.nickname ?? '');
-  const [signature, setSignature] = useState(user?.signature ?? '');
   const [avatarUrl, setAvatarUrl] = useState<string | null>(user?.avatarUrl ?? null);
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -28,6 +26,30 @@ const EditProfilePage: React.FC = () => {
   const [newPwd, setNewPwd] = useState('');
   const [confirmPwd, setConfirmPwd] = useState('');
   const [changingPwd, setChangingPwd] = useState(false);
+
+  // 绑定邮箱
+  const [showBind, setShowBind] = useState(false);
+  const [bindLocal, setBindLocal] = useState('');
+  const [bindSuffix, setBindSuffix] = useState(DEFAULT_EMAIL_SUFFIX);
+  const [bindCode, setBindCode] = useState('');
+  const [bindSending, setBindSending] = useState(false);
+  const [bindSubmitting, setBindSubmitting] = useState(false);
+  const [bindCooldown, setBindCooldown] = useState(0);
+  const bindEmail = buildEmail(bindLocal, bindSuffix);
+
+  useEffect(() => {
+    if (bindCooldown <= 0) return;
+    const timer = window.setInterval(() => setBindCooldown((n) => (n > 0 ? n - 1 : 0)), 1000);
+    return () => window.clearInterval(timer);
+  }, [bindCooldown]);
+
+  const maskedEmail = (() => {
+    const value = String(user?.email || '');
+    if (!value.includes('@')) return '';
+    const [name, domain] = value.split('@');
+    const head = name.slice(0, 1);
+    return `${head}${'*'.repeat(Math.max(2, Math.min(4, name.length - 1)))}@${domain}`;
+  })();
 
   // 选图后先进裁剪弹窗，自己决定位置和缩放
   const handleAvatarChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -72,7 +94,6 @@ const EditProfilePage: React.FC = () => {
         credentials: 'same-origin',
         body: JSON.stringify({
           nickname: nickname.trim(),
-          signature,
           ...(avatarUrl ? { avatarUrl } : {}),
         }),
       });
@@ -120,6 +141,57 @@ const EditProfilePage: React.FC = () => {
       toast.error(err instanceof Error ? err.message : '修改失败');
     } finally {
       setChangingPwd(false);
+    }
+  };
+
+  const sendBindCode = async () => {
+    if (!bindEmail.includes('@')) {
+      toast.error('请输入邮箱账号');
+      return;
+    }
+    if (bindSending || bindCooldown > 0) return;
+    setBindSending(true);
+    try {
+      const res = await fetch('/api/auth/send-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ email: bindEmail, purpose: 'bind' }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.message || '发送失败');
+      toast.success('验证码已发送，请查收邮箱（含垃圾箱）');
+      setBindCooldown(60);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '发送失败');
+    } finally {
+      setBindSending(false);
+    }
+  };
+
+  const submitBind = async () => {
+    if (!bindCode.trim()) {
+      toast.error('请输入验证码');
+      return;
+    }
+    if (bindSubmitting) return;
+    setBindSubmitting(true);
+    try {
+      const res = await fetch('/api/auth/bind-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ email: bindEmail, code: bindCode.trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.message || '绑定失败');
+      await refreshUser();
+      toast.success('邮箱绑定成功，以后可以用邮箱登录/找回密码');
+      setShowBind(false);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '绑定失败');
+    } finally {
+      setBindSubmitting(false);
     }
   };
 
@@ -177,18 +249,22 @@ const EditProfilePage: React.FC = () => {
           <span className="flex-1 text-sm text-gray-400">{user?.shortId || user?.id || '-'}</span>
         </div>
 
-        <div className="px-4 py-3.5">
-          <label className="text-sm text-gray-700">个性签名</label>
-          <textarea
-            value={signature}
-            onChange={(e) => setSignature(e.target.value.slice(0, MAX_SIGNATURE))}
-            rows={3}
-            placeholder="介绍一下自己吧"
-            className="mt-2 w-full resize-none rounded-xl bg-gray-50 p-3 text-sm text-gray-900 placeholder:text-gray-300 focus:outline-none"
-          />
-          <div className="mt-1 text-right text-[11px] text-gray-400">
-            {signature.length}/{MAX_SIGNATURE}
-          </div>
+        <div className="flex items-center gap-3 border-b border-gray-50 px-4 py-3.5">
+          <span className="w-16 shrink-0 text-sm text-gray-700">邮箱</span>
+          <span className="min-w-0 flex-1 truncate text-sm text-gray-500">
+            {maskedEmail || <span className="text-gray-300">未绑定</span>}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setBindLocal('');
+              setBindCode('');
+              setShowBind(true);
+            }}
+            className="shrink-0 rounded-full border border-red-200 px-3 py-1 text-xs font-medium text-red-600 active:scale-[0.97]"
+          >
+            {maskedEmail ? '更换' : '去绑定'}
+          </button>
         </div>
       </section>
 
@@ -244,6 +320,87 @@ const EditProfilePage: React.FC = () => {
           </p>
         </div>
       </section>
+
+      {showBind && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-6"
+          onClick={() => setShowBind(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-3xl bg-white p-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="flex items-center gap-1.5 text-base font-bold text-gray-900">
+                <Mail className="h-4 w-4 text-red-500" />
+                绑定邮箱
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowBind(false)}
+                className="p-1 text-gray-400"
+                aria-label="关闭"
+              >
+                ×
+              </button>
+            </div>
+
+            <p className="mb-3 text-[11px] leading-5 text-gray-400">
+              绑定后可以用邮箱登录、也能自助找回密码。不绑定不影响正常使用。
+            </p>
+
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={bindLocal}
+                onChange={(e) => setBindLocal(e.target.value.trim())}
+                placeholder="邮箱账号（只填 @ 前面）"
+                className="min-w-0 flex-1 rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-900 outline-none placeholder:text-gray-400 focus:border-red-400"
+              />
+              <select
+                value={bindSuffix}
+                onChange={(e) => setBindSuffix(e.target.value)}
+                className="w-[120px] shrink-0 rounded-xl border border-gray-200 bg-white px-2 py-2.5 text-sm text-gray-900 outline-none focus:border-red-400"
+              >
+                {EMAIL_SUFFIXES.map((suffix) => (
+                  <option key={suffix} value={suffix}>
+                    {suffix}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="mt-2 flex gap-2">
+              <input
+                type="text"
+                value={bindCode}
+                onChange={(e) => setBindCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder="验证码"
+                inputMode="numeric"
+                maxLength={6}
+                className="min-w-0 flex-1 rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-900 outline-none placeholder:text-gray-400 focus:border-red-400"
+              />
+              <button
+                type="button"
+                onClick={() => void sendBindCode()}
+                disabled={bindSending || bindCooldown > 0}
+                className="w-[120px] shrink-0 rounded-xl bg-red-600 py-2.5 text-xs font-medium text-white active:scale-[0.98] disabled:opacity-50"
+              >
+                {bindCooldown > 0 ? `${bindCooldown}s` : bindSending ? '发送中…' : '获取验证码'}
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void submitBind()}
+              disabled={bindSubmitting}
+              className="mt-4 w-full rounded-full bg-black py-3 text-sm font-medium text-white active:scale-[0.99] disabled:opacity-60"
+            >
+              {bindSubmitting ? '绑定中…' : '确认绑定'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {cropFile && (
         <AvatarCropModal

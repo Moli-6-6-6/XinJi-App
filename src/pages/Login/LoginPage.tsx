@@ -1,8 +1,9 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
-import { Copy, Eye, EyeOff, X } from 'lucide-react';
+import { Eye, EyeOff, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@client/src/contexts/AuthContext';
+import { DEFAULT_EMAIL_SUFFIX, EMAIL_SUFFIXES, buildEmail } from '@client/src/lib/email-suffix';
 
 const REMEMBER_KEY = 'xj_remember_account';
 
@@ -58,30 +59,23 @@ export default function LoginPage() {
   const [remember, setRemember] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [showForgot, setShowForgot] = useState(false);
+  // 忘记密码：邮箱 → 验证码 → 新密码
+  const [fpEmailLocal, setFpEmailLocal] = useState('');
+  const [fpSuffix, setFpSuffix] = useState(DEFAULT_EMAIL_SUFFIX);
+  const [fpCode, setFpCode] = useState('');
+  const [fpPassword, setFpPassword] = useState('');
+  const [fpSending, setFpSending] = useState(false);
+  const [fpSubmitting, setFpSubmitting] = useState(false);
+  const [fpCooldown, setFpCooldown] = useState(0);
+  const fpEmail = buildEmail(fpEmailLocal, fpSuffix);
 
-  // 忘记密码 → 开发阶段先引导用户联系管理员
-  const ADMIN_QQ = '3985594802';
+  useEffect(() => {
+    if (fpCooldown <= 0) return;
+    const timer = window.setInterval(() => setFpCooldown((n) => (n > 0 ? n - 1 : 0)), 1000);
+    return () => window.clearInterval(timer);
+  }, [fpCooldown]);
 
-  const copyAdminQQ = async () => {
-    try {
-      await navigator.clipboard.writeText(ADMIN_QQ);
-      toast.success('QQ 号已复制');
-    } catch {
-      try {
-        const el = document.createElement('textarea');
-        el.value = ADMIN_QQ;
-        el.style.position = 'fixed';
-        el.style.opacity = '0';
-        document.body.appendChild(el);
-        el.select();
-        document.execCommand('copy');
-        document.body.removeChild(el);
-        toast.success('QQ 号已复制');
-      } catch {
-        toast.error('复制失败，请手动长按复制');
-      }
-    }
-  };
+  // 忘记密码：邮箱验证码重置（见下方弹窗）
 
   // 勾选过「记住账号」就直接把昵称和密码填上
   useEffect(() => {
@@ -97,7 +91,7 @@ export default function LoginPage() {
     event.preventDefault();
     const name = nickname.trim();
     if (!name || !password) {
-      toast.error('请输入昵称和密码');
+      toast.error('请输入昵称/邮箱和密码');
       return;
     }
     if (submitting) return;
@@ -120,6 +114,62 @@ export default function LoginPage() {
 
   const openForgot = () => setShowForgot(true);
 
+  const sendResetCode = async () => {
+    if (!fpEmail.includes('@')) {
+      toast.error('请输入邮箱账号');
+      return;
+    }
+    if (fpSending || fpCooldown > 0) return;
+    setFpSending(true);
+    try {
+      const res = await fetch('/api/auth/send-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: fpEmail, purpose: 'reset' }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.message || '发送失败');
+      toast.success('验证码已发送，请查收邮箱（含垃圾箱）');
+      setFpCooldown(60);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '发送失败');
+    } finally {
+      setFpSending(false);
+    }
+  };
+
+  const submitReset = async () => {
+    if (!fpCode.trim()) {
+      toast.error('请输入验证码');
+      return;
+    }
+    if (fpPassword.length < 6) {
+      toast.error('新密码至少 6 位');
+      return;
+    }
+    if (fpSubmitting) return;
+    setFpSubmitting(true);
+    try {
+      const res = await fetch('/api/auth/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: fpEmail, code: fpCode.trim(), password: fpPassword }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.message || '重置失败');
+      toast.success('密码已重置，请用新密码登录');
+      setNickname(fpEmail);
+      setPassword('');
+      setFpCode('');
+      setFpPassword('');
+      setShowForgot(false);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '重置失败');
+    } finally {
+      setFpSubmitting(false);
+    }
+  };
+
   return (
     <div className="flex min-h-screen w-full items-center justify-center bg-[#faf8f6] px-6 py-10">
       <div className="flex w-full max-w-sm flex-col items-center">
@@ -138,7 +188,7 @@ export default function LoginPage() {
             type="text"
             value={nickname}
             onChange={(event) => setNickname(event.target.value)}
-            placeholder="请输入昵称"
+            placeholder="请输入昵称/邮箱"
             autoComplete="username"
             className="h-13 w-full rounded-xl border border-red-500 bg-white px-4 py-3 text-sm text-gray-900 outline-none transition placeholder:text-gray-400 focus:border-red-600 focus:ring-4 focus:ring-red-100"
           />
@@ -223,31 +273,69 @@ export default function LoginPage() {
               </button>
             </div>
 
-            <div className="rounded-2xl bg-[#faf8f6] px-4 py-5 text-center">
-              <p className="text-sm font-semibold text-gray-900">开发阶段功能暂未完善</p>
-              <p className="mt-2 text-sm leading-6 text-gray-600">忘记密码请联系管理员处理</p>
-              <div className="mt-4 flex items-center justify-center gap-2">
-                <span className="text-sm text-gray-600">联系QQ：</span>
-                <span className="font-mono text-base font-bold tracking-wide text-red-700">
-                  {ADMIN_QQ}
-                </span>
+            <div className="space-y-3">
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={fpEmailLocal}
+                  onChange={(event) => setFpEmailLocal(event.target.value.trim())}
+                  placeholder="邮箱账号（只填 @ 前面的部分）"
+                  className="min-w-0 flex-1 rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-900 outline-none placeholder:text-gray-400 focus:border-red-400"
+                />
+                <select
+                  value={fpSuffix}
+                  onChange={(event) => setFpSuffix(event.target.value)}
+                  className="w-[120px] shrink-0 rounded-xl border border-gray-200 bg-white px-2 py-2.5 text-sm text-gray-900 outline-none focus:border-red-400"
+                >
+                  {EMAIL_SUFFIXES.map((suffix) => (
+                    <option key={suffix} value={suffix}>
+                      {suffix}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={fpCode}
+                  onChange={(event) => setFpCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="邮箱验证码"
+                  inputMode="numeric"
+                  maxLength={6}
+                  className="min-w-0 flex-1 rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-900 outline-none placeholder:text-gray-400 focus:border-red-400"
+                />
                 <button
                   type="button"
-                  onClick={() => void copyAdminQQ()}
-                  className="flex items-center gap-1 rounded-full border border-red-200 bg-white px-2.5 py-1 text-[11px] font-medium text-red-700 active:scale-[0.97]"
+                  onClick={() => void sendResetCode()}
+                  disabled={fpSending || fpCooldown > 0}
+                  className="w-[120px] shrink-0 rounded-xl bg-red-600 py-2.5 text-xs font-medium text-white active:scale-[0.98] disabled:opacity-50"
                 >
-                  <Copy className="h-3 w-3" />
-                  复制
+                  {fpCooldown > 0 ? `${fpCooldown}s 后重发` : fpSending ? '发送中…' : '获取验证码'}
                 </button>
               </div>
+
+              <input
+                type="password"
+                value={fpPassword}
+                onChange={(event) => setFpPassword(event.target.value)}
+                placeholder="新密码（至少 6 位）"
+                autoComplete="new-password"
+                className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-900 outline-none placeholder:text-gray-400 focus:border-red-400"
+              />
+
+              <p className="text-[11px] leading-5 text-gray-400">
+                没收到？看一下垃圾邮件；只有绑定过邮箱的账号才能自助重置。
+              </p>
             </div>
 
             <button
               type="button"
-              onClick={() => setShowForgot(false)}
-              className="mt-4 w-full rounded-full bg-black py-3 text-sm font-medium text-white active:scale-[0.99]"
+              onClick={() => void submitReset()}
+              disabled={fpSubmitting}
+              className="mt-4 w-full rounded-full bg-black py-3 text-sm font-medium text-white active:scale-[0.99] disabled:opacity-60"
             >
-              我知道了
+              {fpSubmitting ? '提交中…' : '重置密码'}
             </button>
           </div>
         </div>
