@@ -180,7 +180,18 @@ const CommunityPage: React.FC = () => {
       const res = await fetch('/api/feed', { credentials: 'same-origin' });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.message || '加载失败');
-      setPosts(sortPosts(Array.isArray(data.items) ? data.items : []));
+      const list = sortPosts(Array.isArray(data.items) ? data.items : []);
+      setPosts(list);
+      // 记录「看到的最新帖时间」，底部导航的新帖气泡据此消失
+      const latest = list.reduce((acc, p) => (String(p.createdAt || '') > acc ? String(p.createdAt) : acc), '');
+      if (latest) {
+        try {
+          localStorage.setItem('community_last_seen', latest);
+        } catch {
+          /* 忽略 */
+        }
+        window.dispatchEvent(new CustomEvent('community-seen'));
+      }
     } catch {
       toast.error('社区内容加载失败');
     } finally {
@@ -227,13 +238,20 @@ const CommunityPage: React.FC = () => {
 
   const openInbox = () => {
     setInboxOpen(true);
+    // 用「当前所有消息里最新的时间」当已读标记，避免设备时钟比服务器慢时反复出现未读
+    const latest = [...inbox.likes, ...inbox.comments]
+      .map((x) => String(x.createdAt || ''))
+      .filter(Boolean)
+      .sort()
+      .pop();
     const now = new Date().toISOString();
+    const marker = latest && latest > now ? latest : now;
     try {
-      localStorage.setItem('feed_inbox_seen', now);
+      localStorage.setItem('feed_inbox_seen', marker);
     } catch {
       /* 忽略 */
     }
-    setInboxSeen(now);
+    setInboxSeen(marker);
     window.dispatchEvent(new CustomEvent('feed-inbox-seen'));
   };
 

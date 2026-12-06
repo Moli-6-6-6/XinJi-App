@@ -10,6 +10,8 @@ const BottomNav = () => {
   const [inboxUnread, setInboxUnread] = useState(0);
   // 官方通知未读数：与帖子互动分开统计，展示在「我的」入口上
   const [noticeUnread, setNoticeUnread] = useState(0);
+  // 社区新帖：上次看过之后新发布的帖子数
+  const [newPostCount, setNewPostCount] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -50,6 +52,7 @@ const BottomNav = () => {
       if (!user) {
         setInboxUnread(0);
         setNoticeUnread(0);
+        setNewPostCount(0);
         return;
       }
       try {
@@ -63,16 +66,39 @@ const BottomNav = () => {
       } catch {
         /* 忽略 */
       }
+      // 社区新帖：对比本机记录的「上次看到的最新帖时间」
+      try {
+        const res = await fetch('/api/feed', { credentials: 'same-origin' });
+        if (res.ok) {
+          const data = await res.json().catch(() => ({}));
+          const items: any[] = Array.isArray(data.items) ? data.items : [];
+          let seen = '';
+          try {
+            seen = localStorage.getItem('community_last_seen') || '';
+          } catch {
+            /* 忽略 */
+          }
+          const fresh = items.filter((p: any) => {
+            const t = String(p?.createdAt || '');
+            return t && (!seen || t > seen);
+          });
+          if (!cancelled) setNewPostCount(fresh.length);
+        }
+      } catch {
+        /* 忽略 */
+      }
       await loadNoticeUnread();
     };
 
     const onInboxUpdated = (event: Event) => updateUnread((event as CustomEvent).detail || {});
     const onInboxSeen = () => setInboxUnread(0);
     const onNoticeSeen = () => setNoticeUnread(0);
+    const onCommunitySeen = () => setNewPostCount(0);
 
     window.addEventListener('feed-inbox-updated', onInboxUpdated);
     window.addEventListener('feed-inbox-seen', onInboxSeen);
     window.addEventListener('notices-seen', onNoticeSeen);
+    window.addEventListener('community-seen', onCommunitySeen);
 
     void loadUnread();
 
@@ -92,6 +118,7 @@ const BottomNav = () => {
       window.removeEventListener('feed-inbox-updated', onInboxUpdated);
       window.removeEventListener('feed-inbox-seen', onInboxSeen);
       window.removeEventListener('notices-seen', onNoticeSeen);
+      window.removeEventListener('community-seen', onCommunitySeen);
     };
   }, [user, location.pathname]);
 
@@ -132,9 +159,12 @@ const BottomNav = () => {
             <div className="relative flex flex-col items-center">
               <MessageCircle className={`w-5 h-5 ${isActive ? 'text-rose-800 dark:text-rose-400' : 'text-gray-500 dark:text-gray-400'}`} />
               <span className={`text-[10px] mt-0.5 ${isActive ? 'text-rose-800 dark:text-rose-400' : 'text-gray-500 dark:text-gray-400'}`}>社区</span>
-              {inboxUnread > 0 && (
-                <span className="absolute -right-3 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-500 px-1 text-[9px] font-bold text-white">
-                  {inboxUnread > 99 ? '99+' : inboxUnread}
+              {inboxUnread + newPostCount > 0 && (
+                <span
+                  className="absolute -right-3 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-[9px] font-bold text-white"
+                  style={{ backgroundColor: '#ef4444' }}
+                >
+                  {inboxUnread + newPostCount > 99 ? '99+' : inboxUnread + newPostCount}
                 </span>
               )}
             </div>
@@ -156,7 +186,10 @@ const BottomNav = () => {
               <User className={`w-5 h-5 ${isActive ? 'text-rose-800 dark:text-rose-400' : 'text-gray-500 dark:text-gray-400'}`} />
               <span className={`text-[10px] mt-0.5 ${isActive ? 'text-rose-800 dark:text-rose-400' : 'text-gray-500 dark:text-gray-400'}`}>我的</span>
               {noticeUnread > 0 && (
-                <span className="absolute -right-3 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-500 px-1 text-[9px] font-bold text-white">
+                <span
+                  className="absolute -right-3 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-[9px] font-bold text-white"
+                  style={{ backgroundColor: '#ef4444' }}
+                >
                   {noticeUnread > 99 ? '99+' : noticeUnread}
                 </span>
               )}
