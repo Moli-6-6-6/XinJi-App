@@ -78,6 +78,12 @@ export default function PhoneChatPage() {
       navigate('/login', { replace: true });
       return;
     }
+    // 手机模式暂只对管理员开放
+    if (userRef.current && userRef.current.role !== 'admin') {
+      toast.error('手机模式暂未开放');
+      navigate(-1);
+      return;
+    }
     let cancelled = false;
     void (async () => {
       try {

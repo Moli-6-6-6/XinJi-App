@@ -670,6 +670,8 @@ async function handleChat(request: Request, env: any, ctx?: any) {
   const rawMode = String(body?.mode || 'basic');
   const mode: 'basic' | 'super' | 'phone' =
     rawMode === 'phone' ? 'phone' : rawMode === 'super' || rawMode === 'thinking' ? 'super' : 'basic';
+  // 手机模式暂不对普通用户开放，仅管理员可调试
+  if (mode === 'phone' && user.role !== 'admin') return fail('手机模式暂未开放', 403);
   const day = dayKey();
   const limit = Number(env.DAILY_LIMIT || 30);
 
@@ -2108,6 +2110,9 @@ async function handleChatSync(request: Request, env: any, user: any, characterId
   const body: any = await request.json().catch(() => ({}));
   // body.channel 优先：手机聊天页是 POST 到 /chats/:id 并带 channel，不能只认 query
   const effectiveChannel = body?.channel === 'phone' ? 'phone' : channel;
+  if (effectiveChannel === 'phone' && user.role !== 'admin') {
+    return fail('手机模式暂未开放', 403);
+  }
   const incoming: any[] = Array.isArray(body.messages) ? body.messages : [];
   const chatId = chatIdOf(user.id, characterId, effectiveChannel);
   const now = new Date().toISOString();
@@ -4025,6 +4030,7 @@ export const onRequest = async (ctx: any): Promise<Response> => {
     if (path === '/chats' && method === 'GET') {      const user = await getSessionUser(env, request);
       if (!user) return fail('请先登录', 401);
       const channel = url.searchParams.get('channel') === 'phone' ? 'phone' : 'chat';
+      if (channel === 'phone' && user.role !== 'admin') return fail('手机模式暂未开放', 403);
       return await handleChatList(env, user, channel);
     }
 
@@ -4034,6 +4040,7 @@ export const onRequest = async (ctx: any): Promise<Response> => {
       const user = await getSessionUser(env, request);
       if (!user) return fail('请先登录', 401);
       const queryChannel = url.searchParams.get('channel') === 'phone' ? 'phone' : 'chat';
+      if (queryChannel === 'phone' && user.role !== 'admin') return fail('手机模式暂未开放', 403);
       if (method === 'GET') return await handleChatMessages(env, user, cid, queryChannel);
       if (method === 'PUT' || method === 'POST') return await handleChatSync(request, env, user, cid, queryChannel);
       if (method === 'DELETE') return await handleChatDelete(env, user, cid, queryChannel);

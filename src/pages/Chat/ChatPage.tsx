@@ -2146,7 +2146,7 @@ const ChatPage: React.FC = () => {
             }}
           >
             <div className="w-10 h-1 rounded-full bg-white/20 mx-auto mb-5" />
-            <div className="grid grid-cols-3 gap-3">
+            <div className="flex gap-3">
               {[
                 {
                   key: 'mode',
@@ -2166,23 +2166,26 @@ const ChatPage: React.FC = () => {
                     toast.info('发送图片功能开发中，敬请期待');
                   },
                 },
-                {
-                  key: 'phone',
-                  label: '手机聊天',
-                  icon: Smartphone,
-                  onClick: () => {
-                    setShowActions(false);
-                    navigate(`/phone/${characterId}`);
-                  },
-                },
-              ].map((item) => {
+                ...(user?.role === 'admin'
+                  ? [
+                      {
+                        key: 'phone',
+                        label: '手机聊天',
+                        icon: Smartphone,
+                        onClick: () => {
+                          setShowActions(false);
+                          navigate(`/phone/${characterId}`);
+                        },
+                      },
+                    ]
+                  : []),              ].map((item) => {
                 const Icon = item.icon;
                 return (
                   <button
                     key={item.key}
                     type="button"
                     onClick={item.onClick}
-                    className="flex flex-col items-center justify-center gap-2 rounded-2xl bg-white/[0.06] py-4 text-white active:scale-[0.97]"
+                    className="flex flex-1 flex-col items-center justify-center gap-2 rounded-2xl bg-white/[0.06] py-4 text-white active:scale-[0.97]"
                   >
                     <Icon className="w-5 h-5" />
                     <span className="text-xs">{item.label}</span>
