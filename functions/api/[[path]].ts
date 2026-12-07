@@ -2051,8 +2051,10 @@ async function handleChatMessages(env: any, user: any, characterId: string, chan
 
 async function handleChatSync(request: Request, env: any, user: any, characterId: string, channel = 'chat') {
   const body: any = await request.json().catch(() => ({}));
+  // body.channel 优先：手机聊天页是 POST 到 /chats/:id 并带 channel，不能只认 query
+  const effectiveChannel = body?.channel === 'phone' ? 'phone' : channel;
   const incoming: any[] = Array.isArray(body.messages) ? body.messages : [];
-  const chatId = chatIdOf(user.id, characterId, channel);
+  const chatId = chatIdOf(user.id, characterId, effectiveChannel);
   const now = new Date().toISOString();
   const lastMessage = incoming.length
     ? String(incoming[incoming.length - 1].content || '').slice(0, 300)
@@ -2079,7 +2081,7 @@ async function handleChatSync(request: Request, env: any, user: any, characterId
       body.gradientTo ? String(body.gradientTo) : null,
       lastMessage,
       now,
-      channel,
+      effectiveChannel,
     )
     .run();
 

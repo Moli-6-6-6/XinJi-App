@@ -15,6 +15,10 @@ interface PhoneMessage {
 
 const nowIso = () => new Date().toISOString();
 
+// 手机聊天使用说明（内容随时可改，改这里即可）
+const PHONE_USAGE_NOTE =
+  '手机聊天和角色对话是两套独立的消息记录，互不影响；每条消息按普通模式计费（2 共鸣币）。';
+
 export default function PhoneChatPage() {
   const { characterId } = useParams<{ characterId: string }>();
   const navigate = useNavigate();
@@ -341,6 +345,11 @@ export default function PhoneChatPage() {
                 {item.label}
               </button>
             ))}
+          </div>
+
+          {/* 使用说明 */}
+          <div className="mt-3 rounded-xl bg-white px-3 py-2.5">
+            <p className="text-[11px] leading-5 text-gray-500">使用说明：{PHONE_USAGE_NOTE}</p>
           </div>
         </div>
       )}
