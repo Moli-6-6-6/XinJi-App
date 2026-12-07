@@ -18,6 +18,8 @@ import {
   EyeOff,
   Pencil,
   X,
+  ImagePlus,
+  Smartphone,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { characterApi, extractErrorMessage } from '@client/src/api/index';
@@ -230,6 +232,8 @@ const ChatPage: React.FC = () => {
   const [vvOffsetTop, setVvOffsetTop] = useState(0);
   const [showComments, setShowComments] = useState(false);
   const [showModePanel, setShowModePanel] = useState(false);
+  // 输入框左侧「+」弹出的更多功能面板
+  const [showActions, setShowActions] = useState(false);
   const [chatMode, setChatMode] = useState<'basic' | 'thinking'>(
     (localStorage.getItem('chat_mode') as 'basic' | 'thinking') || 'basic'
   );
@@ -1489,7 +1493,8 @@ const ChatPage: React.FC = () => {
           isCollapsed ? 'opacity-0 pointer-events-none' : ''
         }`}
         style={{
-          paddingTop: 'calc(16px + var(--safe-top, env(safe-area-inset-top, 0px)))',
+          marginTop: 'var(--safe-top, 0px)',
+          paddingTop: '16px',
           paddingBottom: '16px',
         }}
       >
@@ -1808,9 +1813,9 @@ const ChatPage: React.FC = () => {
           <div className="flex items-center gap-2 w-full rounded-2xl bg-black/50 backdrop-blur-md border border-white/10 px-2.5 py-1.5">
             <button
               type="button"
-              onClick={() => setShowModePanel(true)}
+              onClick={() => setShowActions(true)}
               className="relative w-9 h-9 rounded-full btn-primary-gradient flex items-center justify-center text-white shrink-0 active:scale-95 transition-transform"
-              aria-label="选择模式"
+              aria-label="更多功能"
             >
               <Plus className="w-4 h-4" />
               <span className="absolute top-0 right-0 w-2 h-2 rounded-full bg-rose-500 border border-white" />
@@ -2125,6 +2130,69 @@ const ChatPage: React.FC = () => {
         coins={user?.coins ?? 0}
         onClose={() => setShowTip(false)}
       />
+
+      {/* 更多功能面板 */}
+      {showActions && (
+        <div className="fixed inset-0 z-50 flex items-end">
+          <div
+            className="absolute inset-0 bg-black/60 backdrop-blur-sm"
+            onClick={() => setShowActions(false)}
+          />
+          <div
+            className="relative w-full rounded-t-3xl p-5 pb-8"
+            style={{
+              background: 'hsl(0, 0%, 12%)',
+              boxShadow: '0 -4px 32px rgba(0,0,0,0.4)',
+            }}
+          >
+            <div className="w-10 h-1 rounded-full bg-white/20 mx-auto mb-5" />
+            <div className="grid grid-cols-3 gap-3">
+              {[
+                {
+                  key: 'mode',
+                  label: '对话模式',
+                  icon: MessageSquare,
+                  onClick: () => {
+                    setShowActions(false);
+                    setShowModePanel(true);
+                  },
+                },
+                {
+                  key: 'image',
+                  label: '发送图片',
+                  icon: ImagePlus,
+                  onClick: () => {
+                    setShowActions(false);
+                    toast.info('发送图片功能开发中，敬请期待');
+                  },
+                },
+                {
+                  key: 'phone',
+                  label: '手机聊天',
+                  icon: Smartphone,
+                  onClick: () => {
+                    setShowActions(false);
+                    toast.info('手机聊天功能开发中，敬请期待');
+                  },
+                },
+              ].map((item) => {
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={item.onClick}
+                    className="flex flex-col items-center justify-center gap-2 rounded-2xl bg-white/[0.06] py-4 text-white active:scale-[0.97]"
+                  >
+                    <Icon className="w-5 h-5" />
+                    <span className="text-xs">{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Mode panel */}
       {showModePanel && (
