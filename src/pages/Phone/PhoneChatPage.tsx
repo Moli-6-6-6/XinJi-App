@@ -37,6 +37,10 @@ export default function PhoneChatPage() {
   const [transferAmount, setTransferAmount] = useState('');
   const [transferNote, setTransferNote] = useState('');
   const listRef = useRef<HTMLDivElement | null>(null);
+  const userRef = useRef(user);
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
 
   const scrollToBottom = () => {
     window.setTimeout(() => {
@@ -47,7 +51,9 @@ export default function PhoneChatPage() {
 
   useEffect(() => {
     if (!characterId) return;
-    if (!user) {
+    // 只在进入页面时加载一次：不能依赖 user，否则 refreshUser 会让这里重新拉取，
+    // 把刚发出、还没落库的消息覆盖掉（表现就是"发完消息不见了"）
+    if (!userRef.current) {
       navigate('/login', { replace: true });
       return;
     }
@@ -84,7 +90,7 @@ export default function PhoneChatPage() {
     return () => {
       cancelled = true;
     };
-  }, [characterId, user, navigate]);
+  }, [characterId, navigate]);
 
   const saveMessages = async (list: PhoneMessage[]) => {
     try {
@@ -189,6 +195,8 @@ export default function PhoneChatPage() {
     const withUser = [...messages, userMsg];
     setMessages(withUser);
     setInput('');
+    // 先把用户消息落库，避免请求失败时消息"凭空消失"
+    void saveMessages(withUser);
     scrollToBottom();
     try {
       const reply = await callApi(withUser);
@@ -200,12 +208,20 @@ export default function PhoneChatPage() {
       };
       const withReply = [...withUser, aiMsg];
       setMessages(withReply);
-      void saveMessages(withReply);
+      await saveMessages(withReply);
       void refreshUser();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '发送失败');
-      const reverted = withUser.slice(0, -1);
-      setMessages(reverted);
+      const message = err instanceof Error ? err.message : '发送失败';
+      console.error('[phone chat]', err);
+      // 保留用户消息，并把失败原因显示出来，方便排查
+      const errMsg: PhoneMessage = {
+        id: `pm-${Date.now()}-err`,
+        role: 'assistant',
+        content: `⚠️ ${message}`,
+        createdAt: nowIso(),
+      };
+      setMessages([...withUser, errMsg]);
+      toast.error(message);
     } finally {
       setSending(false);
       scrollToBottom();
