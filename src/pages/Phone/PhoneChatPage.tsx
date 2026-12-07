@@ -94,7 +94,7 @@ export default function PhoneChatPage() {
 
   const saveMessages = async (list: PhoneMessage[]) => {
     try {
-      await fetch(`/api/chats/${encodeURIComponent(String(characterId))}`, {
+      const res = await fetch(`/api/chats/${encodeURIComponent(String(characterId))}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
@@ -112,8 +112,12 @@ export default function PhoneChatPage() {
           })),
         }),
       });
-    } catch {
-      /* 保存失败不影响聊天 */
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        console.warn('[phone chat] 保存失败', res.status, data);
+      }
+    } catch (err) {
+      console.warn('[phone chat] 保存异常', err);
     }
   };
 
