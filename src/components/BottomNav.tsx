@@ -123,7 +123,7 @@ const BottomNav = () => {
   }, [user, location.pathname]);
 
   const hideOnPages = [
-    '/chat/', '/login', '/register', '/create', '/recharge', '/admin',
+    '/chat/', '/phone/', '/login', '/register', '/create', '/recharge', '/admin',
     '/character/', '/profile/edit', '/profile/favorites', '/profile/invitation',
     '/profile/feedback', '/profile/announcements', '/post/create',
   ];

@@ -2172,7 +2172,7 @@ const ChatPage: React.FC = () => {
                   icon: Smartphone,
                   onClick: () => {
                     setShowActions(false);
-                    toast.info('手机聊天功能开发中，敬请期待');
+                    navigate(`/phone/${characterId}`);
                   },
                 },
               ].map((item) => {

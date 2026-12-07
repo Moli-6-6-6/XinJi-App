@@ -740,6 +740,16 @@ async function handleChat(request: Request, env: any, ctx?: any) {
     ...dialogMessages,
   ];
 
+  // 手机聊天：在 system 里追加一条简短消息风格的要求
+  if (body?.channel === 'phone' && trimmed.length && trimmed[0].role === 'system') {
+    trimmed[0] = {
+      role: 'system',
+      content:
+        String(trimmed[0].content || '') +
+        '\n【手机聊天模式】你们正在用手机发消息：每条回复 1~3 句口语化的短消息，不要写括号动作、不要长段描写，像微信聊天一样自然。',
+    };
+  }
+
   const upstream = await fetch(base + '/chat/completions', {
     method: 'POST',
     headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
@@ -1998,13 +2008,14 @@ async function handleAdminNoticeDelete(env: any, user: any, id: string) {
 }
 
 // ---------- 聊天记录 ----------
-const chatIdOf = (userId: string, characterId: string) => `${userId}__${characterId}`;
+const chatIdOf = (userId: string, characterId: string, channel = 'chat') =>
+  channel === 'phone' ? `${userId}__${characterId}:phone` : `${userId}__${characterId}`;
 
-async function handleChatList(env: any, user: any) {
+async function handleChatList(env: any, user: any, channel = 'chat') {
   const res: any = await env.DB.prepare(
-    'SELECT * FROM chats WHERE user_id = ?1 ORDER BY updated_at DESC LIMIT 100',
+    'SELECT * FROM chats WHERE user_id = ?1 AND channel = ?2 ORDER BY updated_at DESC LIMIT 100',
   )
-    .bind(user.id)
+    .bind(user.id, channel)
     .all();
   return json({
     items: (res.results || []).map((r: any) => ({
@@ -2020,8 +2031,8 @@ async function handleChatList(env: any, user: any) {
   });
 }
 
-async function handleChatMessages(env: any, user: any, characterId: string) {
-  const chatId = chatIdOf(user.id, characterId);
+async function handleChatMessages(env: any, user: any, characterId: string, channel = 'chat') {
+  const chatId = chatIdOf(user.id, characterId, channel);
   const res: any = await env.DB.prepare(
     'SELECT id, role, content, created_at FROM chat_messages WHERE chat_id = ?1 AND role != \'system\' ORDER BY created_at ASC, rowid ASC LIMIT 500',
   )
@@ -2038,18 +2049,18 @@ async function handleChatMessages(env: any, user: any, characterId: string) {
   });
 }
 
-async function handleChatSync(request: Request, env: any, user: any, characterId: string) {
+async function handleChatSync(request: Request, env: any, user: any, characterId: string, channel = 'chat') {
   const body: any = await request.json().catch(() => ({}));
   const incoming: any[] = Array.isArray(body.messages) ? body.messages : [];
-  const chatId = chatIdOf(user.id, characterId);
+  const chatId = chatIdOf(user.id, characterId, channel);
   const now = new Date().toISOString();
   const lastMessage = incoming.length
     ? String(incoming[incoming.length - 1].content || '').slice(0, 300)
     : '';
 
   await env.DB.prepare(
-    `INSERT INTO chats (id, user_id, character_id, character_name, portrait_url, gradient_from, gradient_to, last_message, created_at, updated_at)
-     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?9)
+    `INSERT INTO chats (id, user_id, character_id, character_name, portrait_url, gradient_from, gradient_to, last_message, created_at, updated_at, channel)
+     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?9,?10)
      ON CONFLICT(id) DO UPDATE SET
        character_name = excluded.character_name,
        portrait_url = excluded.portrait_url,
@@ -2068,6 +2079,7 @@ async function handleChatSync(request: Request, env: any, user: any, characterId
       body.gradientTo ? String(body.gradientTo) : null,
       lastMessage,
       now,
+      channel,
     )
     .run();
 
@@ -2117,8 +2129,8 @@ async function handleChatSync(request: Request, env: any, user: any, characterId
   return json({ ok: true, count: incoming.length });
 }
 
-async function handleChatDelete(env: any, user: any, characterId: string) {
-  const chatId = chatIdOf(user.id, characterId);
+async function handleChatDelete(env: any, user: any, characterId: string, channel = 'chat') {
+  const chatId = chatIdOf(user.id, characterId, channel);
   await env.DB.prepare('DELETE FROM chat_messages WHERE chat_id = ?1').bind(chatId).run();
   await env.DB.prepare('DELETE FROM chats WHERE id = ?1').bind(chatId).run();
   return json({ ok: true });
@@ -3954,7 +3966,8 @@ export const onRequest = async (ctx: any): Promise<Response> => {
 
     if (path === '/chats' && method === 'GET') {      const user = await getSessionUser(env, request);
       if (!user) return fail('请先登录', 401);
-      return await handleChatList(env, user);
+      const channel = url.searchParams.get('channel') === 'phone' ? 'phone' : 'chat';
+      return await handleChatList(env, user, channel);
     }
 
     const chatMatch = path.match(/^\/chats\/([^/]+)$/);
@@ -3962,9 +3975,10 @@ export const onRequest = async (ctx: any): Promise<Response> => {
       const cid = decodeURIComponent(chatMatch[1]);
       const user = await getSessionUser(env, request);
       if (!user) return fail('请先登录', 401);
-      if (method === 'GET') return await handleChatMessages(env, user, cid);
-      if (method === 'PUT' || method === 'POST') return await handleChatSync(request, env, user, cid);
-      if (method === 'DELETE') return await handleChatDelete(env, user, cid);
+      const queryChannel = url.searchParams.get('channel') === 'phone' ? 'phone' : 'chat';
+      if (method === 'GET') return await handleChatMessages(env, user, cid, queryChannel);
+      if (method === 'PUT' || method === 'POST') return await handleChatSync(request, env, user, cid, queryChannel);
+      if (method === 'DELETE') return await handleChatDelete(env, user, cid, queryChannel);
     }
 
     if (path === '/settings/public' && method === 'GET') return await handlePublicSettings(env);

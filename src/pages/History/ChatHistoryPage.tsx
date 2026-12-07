@@ -67,9 +67,9 @@ const readHistory = (): ChatItem[] => {
   }
 };
 
-const loadChats = async (): Promise<ChatItem[]> => {
+const loadChats = async (channel: 'chat' | 'phone' = 'chat'): Promise<ChatItem[]> => {
   try {
-    const res = await fetch('/api/chats', { credentials: 'same-origin' });
+    const res = await fetch(`/api/chats?channel=${channel}`, { credentials: 'same-origin' });
     if (!res.ok) return [];
     const data: any = await res.json();
     return (data.items || []).map((c: any) => ({
@@ -122,6 +122,7 @@ const formatTime = (updatedAt: UpdatedAt): string => {
 const ChatHistoryPage: React.FC = () => {
   const navigate = useNavigate();
   const [keyword, setKeyword] = useState('');
+  const [channel, setChannel] = useState<'chat' | 'phone'>('chat');
   const [chats, setChats] = useState<ChatItem[]>([]);
   const [roles, setRoles] = useState<RoleItem[]>([]);
   const [openId, setOpenId] = useState<string | null>(null);
@@ -136,7 +137,7 @@ const ChatHistoryPage: React.FC = () => {
       });
     };
     const refreshHistory = () => {
-      void loadChats().then((list) => {
+      void loadChats(channel).then((list) => {
         if (!cancelled) setChats(list);
       });
       refreshRoles();
@@ -149,7 +150,7 @@ const ChatHistoryPage: React.FC = () => {
       window.removeEventListener('focus', refreshHistory);
       document.removeEventListener('visibilitychange', refreshHistory);
     };
-  }, []);
+  }, [channel]);
 
   const roleMap = useMemo(
     () => new Map(roles.map((role) => [role.id, role] as const)),
@@ -176,7 +177,7 @@ const ChatHistoryPage: React.FC = () => {
 
   const handleDelete = async (chat: ChatItem): Promise<void> => {
     try {
-      const res = await fetch(`/api/chats/${chat.characterId}`, {
+      const res = await fetch(`/api/chats/${chat.characterId}?channel=${channel}`, {
         method: 'DELETE',
         credentials: 'same-origin',
       });
@@ -206,6 +207,26 @@ const ChatHistoryPage: React.FC = () => {
     <div className="min-h-screen bg-white dark:bg-gray-900">
       {/* 搜索框 */}
       <header className="sticky top-0 z-20 bg-white dark:bg-gray-900 px-3 pb-2.5 pt-3">
+        <div className="mb-2 grid grid-cols-2 gap-1 rounded-full bg-gray-100 p-1 dark:bg-gray-800">
+          <button
+            type="button"
+            onClick={() => setChannel('chat')}
+            className={`rounded-full py-1.5 text-sm font-medium transition ${
+              channel === 'chat' ? 'bg-white text-gray-900 shadow-sm dark:bg-gray-700 dark:text-white' : 'text-gray-500'
+            }`}
+          >
+            对话
+          </button>
+          <button
+            type="button"
+            onClick={() => setChannel('phone')}
+            className={`rounded-full py-1.5 text-sm font-medium transition ${
+              channel === 'phone' ? 'bg-white text-gray-900 shadow-sm dark:bg-gray-700 dark:text-white' : 'text-gray-500'
+            }`}
+          >
+            手机
+          </button>
+        </div>
         <div className="flex h-9 items-center gap-2 rounded-full bg-gray-100 dark:bg-gray-800 px-3">
           <Search className="h-4 w-4 shrink-0 text-gray-400 dark:text-gray-500" />
           <input
@@ -271,7 +292,7 @@ const ChatHistoryPage: React.FC = () => {
                   setOpenId(null);
                   return;
                 }
-                navigate(`/chat/${chat.characterId}`);
+                navigate(channel === 'phone' ? `/phone/${chat.characterId}` : `/chat/${chat.characterId}`);
               }}
               style={{
                 touchAction: 'pan-y',
