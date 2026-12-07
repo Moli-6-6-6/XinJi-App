@@ -36,7 +36,7 @@ const AnnouncementDetailPage: React.FC = () => {
   }, [id]);
 
   return (
-    <div className="min-h-screen bg-white">
+    <div className="h-full overflow-y-auto bg-white">
       <header className="sticky top-0 z-20 flex h-12 items-center justify-between border-b border-gray-100 bg-white px-3">
         <button
           onClick={() => navigate(-1)}

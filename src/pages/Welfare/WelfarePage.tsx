@@ -348,7 +348,7 @@ const WelfarePage: React.FC = () => {
   ];
 
   return (
-    <div className="min-h-screen bg-white pb-10 dark:bg-gray-900">
+    <div className="h-full overflow-y-auto bg-white pb-10 dark:bg-gray-900">
       <header className="sticky top-0 z-20 flex h-12 items-center justify-between border-b border-gray-100 bg-white px-3 dark:border-gray-800 dark:bg-gray-900">
         <button
           onClick={() => navigate(-1)}

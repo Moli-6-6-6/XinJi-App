@@ -232,7 +232,7 @@ const CharacterEditPage = () => {
   }, [summary, settingText, personality, appearance, background, opening]);
 
   return (
-    <div className="min-h-screen bg-[#f2f3f5]">
+    <div className="h-full overflow-y-auto bg-[#f2f3f5]">
       {/* 顶部栏 */}
       <header className="sticky top-0 z-20 flex h-14 items-center bg-[#f2f3f5] px-4">
         <button

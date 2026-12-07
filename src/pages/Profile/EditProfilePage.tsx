@@ -202,7 +202,7 @@ const EditProfilePage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-gray-50 pb-10">
+    <div className="h-full overflow-y-auto bg-gray-50 pb-10">
       <header className="sticky top-0 z-20 flex h-12 items-center justify-between border-b border-gray-100 bg-white/95 px-3 backdrop-blur">
         <button
           onClick={() => navigate(-1)}
