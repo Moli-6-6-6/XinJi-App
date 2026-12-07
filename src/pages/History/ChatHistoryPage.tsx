@@ -5,6 +5,15 @@ import { characterApi } from '@client/src/api/index';
 
 type UpdatedAt = string | number;
 
+/** 列表里的消息预览：和微信一样，转账 / 音乐 / 链接只显示一个占位文案 */
+const previewOf = (text: string): string => {
+  const value = String(text || '');
+  if (value.startsWith('💰 转账 ¥')) return '[转账]';
+  if (value.startsWith('🎵 分享了一首歌：')) return '[音乐]';
+  if (value.startsWith('🔗 分享了一个帖子：')) return '[链接]';
+  return value;
+};
+
 interface StoredChat {
   id?: string | number;
   characterId?: string | number;
@@ -322,7 +331,7 @@ const ChatHistoryPage: React.FC = () => {
 
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm font-bold text-gray-900 dark:text-gray-100">{chat.characterName}</p>
-                <p className="mt-1 truncate text-xs text-gray-400 dark:text-gray-500">{chat.lastMessage}</p>
+                <p className="mt-1 truncate text-xs text-gray-400 dark:text-gray-500">{previewOf(chat.lastMessage)}</p>
               </div>
 
               <span className="shrink-0 self-start pt-1 text-[11px] text-gray-300 dark:text-gray-600">

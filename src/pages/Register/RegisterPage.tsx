@@ -5,6 +5,9 @@ import { toast } from 'sonner';
 import { DEFAULT_EMAIL_SUFFIX, buildEmail } from '@client/src/lib/email-suffix';
 import EmailSuffixSelect from '@client/src/components/EmailSuffixSelect';
 
+// 邀请码入口暂时隐藏（不是删除）：恢复时改成 true 即可；后端也允许无邀请码注册
+const SHOW_INVITE_CODE = false;
+
 export default function RegisterPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -59,7 +62,7 @@ export default function RegisterPage() {
     event.preventDefault();
 
     const code = inviteCode.trim();
-    if (!code) {
+    if (SHOW_INVITE_CODE && !code) {
       toast.error('请输入邀请码');
       return;
     }
@@ -157,16 +160,17 @@ export default function RegisterPage() {
         </div>
 
         <form className="space-y-4" onSubmit={handleRegister}>
-          <input
-            type="text"
-            value={inviteCode}
-            onChange={(event) => setInviteCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
-            placeholder="输入专属邀请码"
-            inputMode="numeric"
-            maxLength={6}
-            className="w-full rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm text-gray-900 outline-none transition placeholder:text-gray-400 focus:border-red-400 focus:ring-4 focus:ring-red-100"
-          />
-
+          {SHOW_INVITE_CODE && (
+            <input
+              type="text"
+              value={inviteCode}
+              onChange={(event) => setInviteCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
+              placeholder="输入专属邀请码"
+              inputMode="numeric"
+              maxLength={6}
+              className="w-full rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm text-gray-900 outline-none transition placeholder:text-gray-400 focus:border-red-400 focus:ring-4 focus:ring-red-100"
+            />
+          )}
           <input
             type="text"
             value={nickname}
@@ -258,20 +262,26 @@ export default function RegisterPage() {
           </button>
         </form>
 
-        <div className="mt-8 flex items-center justify-between text-sm">
+        <div
+          className={`mt-8 flex items-center text-sm ${
+            SHOW_INVITE_CODE ? 'justify-between' : 'justify-start'
+          }`}
+        >
           <p className="text-gray-500">
             已有账号？
             <Link to="/login" className="ml-1 font-medium text-red-700 hover:text-red-800">
               去登录
             </Link>
           </p>
-          <button
-            type="button"
-            onClick={() => setContactOpen(true)}
-            className="font-medium text-red-700 hover:text-red-800"
-          >
-            获取邀请码
-          </button>
+          {SHOW_INVITE_CODE && (
+            <button
+              type="button"
+              onClick={() => setContactOpen(true)}
+              className="font-medium text-red-700 hover:text-red-800"
+            >
+              获取邀请码
+            </button>
+          )}
         </div>
       </main>
 

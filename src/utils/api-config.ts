@@ -3,7 +3,7 @@
  * 普通模式（basic）与超级模式（super）各自维护一套配置和「当前使用中」的配置
  */
 
-export type ApiMode = 'basic' | 'super';
+export type ApiMode = 'basic' | 'super' | 'phone';
 
 export interface ApiConfig {
   id: string;
@@ -23,10 +23,13 @@ const LEGACY_CURRENT_KEY = 'active_api_id';
 const MODE_KEY: Record<ApiMode, string> = {
   basic: 'active_api_id_basic',
   super: 'active_api_id_super',
+  phone: 'active_api_id_phone',
 };
 
 function normalizeMode(value: unknown): ApiMode {
-  return value === 'super' ? 'super' : 'basic';
+  if (value === 'super') return 'super';
+  if (value === 'phone') return 'phone';
+  return 'basic';
 }
 
 function readAll(): ApiConfig[] {

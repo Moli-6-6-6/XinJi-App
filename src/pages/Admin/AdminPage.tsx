@@ -203,6 +203,7 @@ const AdminPage: React.FC = () => {
   const [activeApiIds, setActiveApiIds] = useState<Record<ApiMode, string | null>>({
     basic: null,
     super: null,
+    phone: null,
   });
   const [apiFormMode, setApiFormMode] = useState<ApiMode>('basic');
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -322,8 +323,8 @@ const AdminPage: React.FC = () => {
         maxTokens: '',
       }));
       setApiConfigs(cfgList);
-      const next: Record<ApiMode, string | null> = { basic: null, super: null };
-      (['basic', 'super'] as ApiMode[]).forEach((m) => {
+      const next: Record<ApiMode, string | null> = { basic: null, super: null, phone: null };
+      (['basic', 'super', 'phone'] as ApiMode[]).forEach((m) => {
         const activeOne = list2.find((it) => it.mode === m && it.isActive);
         next[m] = activeOne ? activeOne.id : null;
       });
@@ -3423,11 +3424,12 @@ const AdminPage: React.FC = () => {
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
         {renderApiGroup('basic', '普通模式', '日常细腻对话')}
         {renderApiGroup('super', '超级模式', '成人向内容对话')}
+        {renderApiGroup('phone', '手机模式', '微信式短消息聊天')}
 
         {/* Form */}
         <div ref={apiFormRef} className="pt-2 border-t border-border">
           <h3 className="text-sm font-medium text-foreground mb-1">
-            {editingId ? '编辑配置' : '新建配置'}（{apiFormMode === 'basic' ? '普通模式' : '超级模式'}）
+            {editingId ? '编辑配置' : '新建配置'}（{apiFormMode === 'basic' ? '普通模式' : apiFormMode === 'phone' ? '手机模式' : '超级模式'}）
           </h3>
           <p className="text-[11px] text-muted-foreground mb-3">
             每条配置只在所属模式下生效；点配置名称可修改，点上方「+ 新建配置」可新增

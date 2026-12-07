@@ -184,7 +184,7 @@ export const feedbackApi = {
 export interface ModelProviderItem {
   id: string;
   name: string;
-  mode: 'basic' | 'super';
+  mode: 'basic' | 'super' | 'phone';
   baseUrl: string;
   hasKey: boolean;
   apiKeyMasked: string;
@@ -197,7 +197,7 @@ export const modelProviderApi = {
     const data = await apiFetch<{ items: ModelProviderItem[] }>('/api/admin/model-providers');
     return data.items || [];
   },
-  async create(payload: { name: string; mode: 'basic' | 'super'; baseUrl: string; apiKey: string; model: string }): Promise<{ ok: true; id: string }> {
+  async create(payload: { name: string; mode: 'basic' | 'super' | 'phone'; baseUrl: string; apiKey: string; model: string }): Promise<{ ok: true; id: string }> {
     return apiFetch('/api/admin/model-providers', { method: 'POST', body: JSON.stringify(payload) });
   },
   async update(id: string, payload: { name?: string; baseUrl?: string; apiKey?: string; model?: string }): Promise<{ ok: true }> {

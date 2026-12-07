@@ -46,6 +46,7 @@ function dayKey(offsetDays = 0): string {
 const COINS_PER_YUAN = 100;
 const COINS_BASIC = 2;
 const COINS_SUPER = 3;
+const COINS_PHONE = 1;
 // 成本口径：DeepSeek 官方 API，30 条上下文窗口，约 4000 输入 + 170 输出 tokens
 const COST_BASIC = 0.009;
 const COST_SUPER = 0.009;
@@ -469,17 +470,20 @@ async function handleRegister(request: Request, env: any) {
   const email = normalizeEmail(body.email);
   const emailCode = String(body.emailCode || '').trim();
 
-  if (!code) return fail('请输入邀请码');
+  // 邀请码暂时不强制：注册页已经隐藏邀请码入口；带 code（例如邀请链接）时仍按原逻辑校验和核销。
+  // 需要恢复“必须邀请码”时，把下面这段改成 if (!code) return fail('请输入邀请码');
+  if (code) {
+    const invite: any = await env.DB.prepare('SELECT status FROM invite_codes WHERE code = ?1')
+      .bind(code)
+      .first();
+    if (!invite) return fail('邀请码不存在，请向管理员获取', 404);
+    if (invite.status !== 'unused') return fail('该邀请码已被使用', 409);
+  }
+
   if (!nickname) return fail('请输入昵称');
   if (password.length < 6) return fail('密码至少 6 位');
   if (!isEmailLike(email)) return fail('请输入正确的邮箱地址');
   if (!emailCode) return fail('请输入邮箱验证码');
-
-  const invite: any = await env.DB.prepare('SELECT status FROM invite_codes WHERE code = ?1')
-    .bind(code)
-    .first();
-  if (!invite) return fail('邀请码不存在，请向管理员获取', 404);
-  if (invite.status !== 'unused') return fail('该邀请码已被使用', 409);
 
   const dup: any = await env.DB.prepare('SELECT id FROM users WHERE nickname = ?1')
     .bind(nickname)
@@ -493,12 +497,14 @@ async function handleRegister(request: Request, env: any) {
     return fail('验证码错误或已过期，请重新获取', 400);
   }
 
-  const claim: any = await env.DB.prepare(
-    "UPDATE invite_codes SET status='used', used_at=?1 WHERE code=?2 AND status='unused'",
-  )
-    .bind(new Date().toISOString(), code)
-    .run();
-  if (!claim?.meta?.changes) return fail('该邀请码已被使用', 409);
+  if (code) {
+    const claim: any = await env.DB.prepare(
+      "UPDATE invite_codes SET status='used', used_at=?1 WHERE code=?2 AND status='unused'",
+    )
+      .bind(new Date().toISOString(), code)
+      .run();
+    if (!claim?.meta?.changes) return fail('该邀请码已被使用', 409);
+  }
 
   const id = 'u_' + randomHex(6);
   const salt = randomHex(16);
@@ -513,7 +519,9 @@ async function handleRegister(request: Request, env: any) {
     .run();
   // 注册赠送 100 币，写进收支明细，别让用户觉得余额来路不明
   await logCoins(env, id, 100, 100, 'gift', '新用户注册赠送');
-  await env.DB.prepare('UPDATE invite_codes SET used_by=?1 WHERE code=?2').bind(id, code).run();
+  if (code) {
+    await env.DB.prepare('UPDATE invite_codes SET used_by=?1 WHERE code=?2').bind(id, code).run();
+  }
   await notifyAdmin(env, '新用户注册', `昵称：${nickname}\n邮箱：${email}\n短ID：${shortId}`, 3);
 
   const token = await createSession(env, id);
@@ -659,7 +667,9 @@ async function handleChat(request: Request, env: any, ctx?: any) {
 
   const characterId = String(body?.characterId || '').trim();
 
-  const mode = (body?.mode === 'super' || body?.mode === 'thinking') ? 'super' : 'basic';
+  const rawMode = String(body?.mode || 'basic');
+  const mode: 'basic' | 'super' | 'phone' =
+    rawMode === 'phone' ? 'phone' : rawMode === 'super' || rawMode === 'thinking' ? 'super' : 'basic';
   const day = dayKey();
   const limit = Number(env.DAILY_LIMIT || 30);
 
@@ -670,16 +680,22 @@ async function handleChat(request: Request, env: any, ctx?: any) {
     return fail(`今日对话额度已用完（${limit} 条/天），明天再来`, 429);
   }
 
-  const dbCfg: any = await env.DB.prepare(
+  let dbCfg: any = await env.DB.prepare(
     'SELECT base_url, api_key, model FROM model_providers WHERE mode = ?1 AND is_active = 1 LIMIT 1',
   ).bind(mode).first();
+  // 手机模式还没单独配置时，退回普通模式的配置，保证功能可用
+  if (!dbCfg && mode === 'phone') {
+    dbCfg = await env.DB.prepare(
+      "SELECT base_url, api_key, model FROM model_providers WHERE mode = 'basic' AND is_active = 1 LIMIT 1",
+    ).first();
+  }
   const base = String(dbCfg?.base_url || env.CHAT_BASE_URL || '').replace(/\/+$/, '');
   const key = dbCfg?.api_key || env.CHAT_API_KEY;
   const model = dbCfg?.model || (mode === 'super' ? env.CHAT_MODEL_SUPER : env.CHAT_MODEL_BASIC);
   if (!base || !key || !model) return fail('服务端模型未配置，请联系管理员', 500);
 
   // 余额校验：以服务端 users.coins 为准
-  const cost = mode === 'super' ? COINS_SUPER : COINS_BASIC;
+  const cost = mode === 'super' ? COINS_SUPER : mode === 'phone' ? COINS_PHONE : COINS_BASIC;
   const balRow: any = await env.DB.prepare('SELECT coins FROM users WHERE id = ?1').bind(user.id).first();
   const balance = Number(balRow?.coins || 0);
   if (balance < cost) {
@@ -734,11 +750,50 @@ async function handleChat(request: Request, env: any, ctx?: any) {
     .map((m: any) => ({ role: m.role, content: m.content }));
 
   // 顺序固定：system 提示词 → 前情提要 → 完整历史，绝不做滑动窗口裁剪
-  const trimmed = [
-    ...systemMessages,
-    ...(summaryContent ? [{ role: 'system', content: summaryContent }] : []),
-    ...dialogMessages,
-  ];
+  // 手机模式：主聊天摘要 + 手机规则 + 手机端最近 15 条 + 当前输入（只发一次请求）
+  let trimmed: any[] = [];
+  if (mode === 'phone') {
+    const persona = systemMessages.map((m: any) => m.content).join('\n');
+    const currentInput =
+      [...dialogMessages].reverse().find((m: any) => m.role === 'user')?.content || '';
+
+    const phoneChatId = characterId ? chatIdOf(user.id, characterId, 'phone') : '';
+    let phoneHistory: any[] = [];
+    if (phoneChatId) {
+      const hist: any = await env.DB.prepare(
+        "SELECT role, content FROM chat_messages WHERE chat_id = ?1 AND role != 'system' ORDER BY created_at DESC, rowid DESC LIMIT 15",
+      )
+        .bind(phoneChatId)
+        .all()
+        .catch(() => null);
+      phoneHistory = (hist?.results || []).slice().reverse();
+    }
+
+    const phoneRules = [
+      '【手机模式规则】',
+      `你是「${String(body?.characterName || '对方')}」，正在用手机和用户发微信。不要写小说，不要写长篇大论。`,
+      '1. 语气像真人发微信，多用「嗯」「？」「…」这类短促的标点和口头禅。',
+      '2. 每次回复 1~3 条短消息，每条不超过 20 字，总字数控制在 20~40 字。',
+      '3. 可以只回「嗯」「在忙」「？」，可以怼人、示弱、撒娇，别端着。',
+      '4. 禁止：不要括号里的动作描写！不要旁白！不要心理独白！不要总结！',
+      '5. 多条消息必须用 || 分隔，例如：在干嘛？||吃饭没？||想你。',
+      '6. 只输出消息本身，不要加引号、不要加编号、不要解释。',
+    ].join('\n');
+
+    trimmed = [
+      ...(persona ? [{ role: 'system', content: persona }] : []),
+      ...(summaryContent ? [{ role: 'system', content: summaryContent }] : []),
+      { role: 'system', content: phoneRules },
+      ...phoneHistory.map((m: any) => ({ role: m.role, content: String(m.content || '') })),
+      ...(currentInput ? [{ role: 'user', content: currentInput }] : []),
+    ];
+  } else {
+    trimmed = [
+      ...systemMessages,
+      ...(summaryContent ? [{ role: 'system', content: summaryContent }] : []),
+      ...dialogMessages,
+    ];
+  }
 
   // 手机聊天：在 system 里追加一条简短消息风格的要求
   if (body?.channel === 'phone' && trimmed.length && trimmed[0].role === 'system') {
@@ -771,7 +826,7 @@ async function handleChat(request: Request, env: any, ctx?: any) {
   }
 
   if (upstream.ok) {
-    const coins = mode === 'super' ? COINS_SUPER : COINS_BASIC;
+    const coins = mode === 'super' ? COINS_SUPER : mode === 'phone' ? COINS_PHONE : COINS_BASIC;
     try {
       await env.DB.prepare('UPDATE users SET coins = coins - ?1 WHERE id = ?2').bind(cost, user.id).run();
       const charName = String(body?.characterName || '').slice(0, 40);
@@ -781,7 +836,7 @@ async function handleChat(request: Request, env: any, ctx?: any) {
         -cost,
         balance - cost,
         'chat',
-        `${mode === 'super' ? '超级模式' : '普通模式'}对话${charName ? ` · ${charName}` : ''}`,
+        `${mode === 'super' ? '超级模式' : mode === 'phone' ? '手机模式' : '普通模式'}对话${charName ? ` · ${charName}` : ''}`,
       );
     } catch {
       /* 扣费失败不影响本次回复 */
@@ -988,7 +1043,7 @@ async function handleModelProviders(env: any) {
 async function handleModelProviderCreate(request: Request, env: any) {
   const b: any = await request.json().catch(() => ({}));
   const name = String(b?.name || '').trim();
-  const mode = b?.mode === 'basic' ? 'basic' : 'super';
+  const mode = b?.mode === 'phone' ? 'phone' : b?.mode === 'super' ? 'super' : 'basic';
   const baseUrl = String(b?.baseUrl || '').trim().replace(/\/+$/, '');
   const apiKey = String(b?.apiKey || '').trim();
   const model = String(b?.model || '').trim();
@@ -2152,6 +2207,7 @@ async function handlePublicSettings(env: any) {
     coinsPerYuan: COINS_PER_YUAN,
     basicCoins: COINS_BASIC,
     superCoins: COINS_SUPER,
+    phoneCoins: COINS_PHONE,
   });
 }
 
@@ -3593,7 +3649,7 @@ async function handleAdminStats(env: any, start?: string, end?: string) {
       amount: Math.round(Number(rechargeRow?.fen || 0)) / 100,
       coins: Number(rechargeRow?.coins || 0),
     },
-    pricing: { coinsPerYuan: COINS_PER_YUAN, basicCoins: COINS_BASIC, superCoins: COINS_SUPER },
+    pricing: { coinsPerYuan: COINS_PER_YUAN, basicCoins: COINS_BASIC, superCoins: COINS_SUPER, phoneCoins: COINS_PHONE },
   });
 }
 

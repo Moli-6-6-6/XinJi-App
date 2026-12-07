@@ -147,6 +147,85 @@ button {
   }
 }
 
+/* 手机聊天的转账卡片：发送入场、收款对勾、详情卡片上滑 */
+.xj-transfer-card {
+  --xj-transfer-bg: #fa9d3b;
+  position: relative;
+  background-color: var(--xj-transfer-bg);
+}
+
+/* 小尾巴指向头像：右侧是用户，左侧是角色 */
+.xj-transfer-card::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: -6px;
+  width: 0;
+  height: 0;
+  transform: translateY(-50%);
+  border-top: 7px solid transparent;
+  border-bottom: 7px solid transparent;
+  border-left: 7px solid var(--xj-transfer-bg);
+}
+
+/* 已被接收 / 已收款：微信会把整张卡换成浅橙底色，而不是灰色 */
+.xj-transfer-card--accepted {
+  --xj-transfer-bg: #fce1c3;
+}
+
+.xj-transfer-card--left::after {
+  right: auto;
+  left: -6px;
+  border-left: 0;
+  border-right: 7px solid var(--xj-transfer-bg);
+}
+
+@keyframes xj-transfer-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.xj-transfer-in {
+  animation: xj-transfer-in 0.3s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+@keyframes xj-transfer-pop {
+  0% { opacity: 0; transform: scale(0.4); }
+  60% { opacity: 1; transform: scale(1.15); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+.xj-transfer-pop {
+  animation: xj-transfer-pop 0.35s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes xj-sheet-up {
+  from { transform: translateY(100%); }
+  to { transform: translateY(0); }
+}
+
+.xj-sheet-up {
+  animation: xj-sheet-up 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes xj-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.xj-fade-in {
+  animation: xj-fade-in 0.2s ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .xj-transfer-in,
+  .xj-transfer-pop,
+  .xj-sheet-up,
+  .xj-fade-in {
+    animation: none;
+  }
+}
+
 /* 移动端防误触 v2：全局禁止长按选中与系统菜单，输入框放行 */
 html,
 body,
