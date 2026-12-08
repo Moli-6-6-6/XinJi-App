@@ -18,11 +18,20 @@
         <!-- 透明系统栏；不要再用已废弃的 windowTranslucentStatus，它在部分 ROM 上会渲染出一条白底 -->
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
+        <!-- 光标 / 选择手柄：显式指定，避免部分 ROM 回退成 App 图标 -->
+        <item name="android:textSelectHandle">@drawable/select_handle</item>
+        <item name="android:textSelectHandleLeft">@drawable/select_handle</item>
+        <item name="android:textSelectHandleRight">@drawable/select_handle</item>
+        <item name="android:textCursorDrawable">@null</item>
     </style>
 
 
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
         <item name="android:background">@drawable/splash</item>
         <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>
+        <item name="android:textSelectHandle">@drawable/select_handle</item>
+        <item name="android:textSelectHandleLeft">@drawable/select_handle</item>
+        <item name="android:textSelectHandleRight">@drawable/select_handle</item>
+        <item name="android:textCursorDrawable">@null</item>
     </style>
 </resources>

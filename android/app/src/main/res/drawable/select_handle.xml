@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 文本光标/选择手柄：用统一的小圆点，替代系统默认可能回退成 App 图标的资源 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
+    <solid android:color="#B39A9A9A" />
+    <size android:width="18dp" android:height="18dp" />
+</shape>
