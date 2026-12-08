@@ -41,6 +41,7 @@ function formatTimeLabel(iso: string): string {
 
 const TRANSFER_PREFIX = '[[transfer]]';
 const FILE_PREFIX = '[[file]]';
+const LINK_PREFIX = '[[link]]';
 const NOTICE_PREFIX = '[[notice]]';
 
 function parseTransfer(content: string): { amount: string; note: string } | null {
@@ -62,6 +63,14 @@ function parseFile(content: string): { name: string; size: string } | null {
   return { name: name || '文件', size: size || '' };
 }
 
+/** 分享链接：新格式 [[link]]URL，兼容旧格式 [[file]]URL|链接 */
+function parseLink(content: string): string | null {
+  if (content.startsWith(LINK_PREFIX)) return content.slice(LINK_PREFIX.length).trim();
+  const legacy = parseFile(content);
+  if (legacy && legacy.size === '链接') return legacy.name;
+  return null;
+}
+
 const isNotice = (content: string) => content.startsWith(NOTICE_PREFIX);
 
 // 聊天背景可选色
@@ -78,6 +87,8 @@ const BG_PRESETS = [
 function toReadable(content: string): string {
   const transfer = parseTransfer(content);
   if (transfer) return `[转账 ${transfer.amount} 元${transfer.note ? `，备注：${transfer.note}` : ''}]`;
+  const link = parseLink(content);
+  if (link) return `[分享了一个链接：${link}]`;
   const file = parseFile(content);
   if (file) return `[发送了文件：${file.name}]`;
   return content;
@@ -107,7 +118,6 @@ export default function PhoneChatPage() {
   const longPressTimer = useRef<number | null>(null);
   const [musicOpen, setMusicOpen] = useState(false);
   const [postOpen, setPostOpen] = useState(false);
-  const [fileMenuOpen, setFileMenuOpen] = useState(false);
   const [linkFileOpen, setLinkFileOpen] = useState(false);
   const [linkText, setLinkText] = useState('');
   const [transferOpen, setTransferOpen] = useState(false);
@@ -116,7 +126,6 @@ export default function PhoneChatPage() {
   const [transferNote, setTransferNote] = useState('');
   const [kbHeight, setKbHeight] = useState(0);
   const listRef = useRef<HTMLDivElement | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const userRef = useRef(user);
   useEffect(() => {
@@ -592,6 +601,7 @@ export default function PhoneChatPage() {
             !prev ||
             new Date(m.createdAt).getTime() - new Date(prev.createdAt).getTime() > TIME_GAP_MS;
           const transfer = parseTransfer(m.content);
+          const link = parseLink(m.content);
           const file = parseFile(m.content);
           return (
             <React.Fragment key={m.id}>
@@ -646,6 +656,21 @@ export default function PhoneChatPage() {
                         <p className="mt-2 truncate text-[11px] text-white/60">
                           转账{transfer.note ? ` · ${transfer.note}` : ''}
                         </p>
+                      </div>
+                    </div>
+                  ) : link ? (
+                    <div className="w-[230px] overflow-hidden rounded-lg bg-white">
+                      <div className="flex items-center gap-2 px-3 py-3">
+                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-[#eef4ff] text-[#4a90e2]">
+                          🔗
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-[13px] text-gray-900">{link}</p>
+                          <p className="text-[11px] text-gray-400">链接</p>
+                        </div>
+                      </div>
+                      <div className="border-t border-gray-100 px-3 py-1 text-[11px] text-gray-400">
+                        网页链接
                       </div>
                     </div>
                   ) : file ? (
@@ -740,7 +765,7 @@ export default function PhoneChatPage() {
               { key: 'music', label: '音乐', emoji: '🎵', onClick: () => setMusicOpen(true) },
               { key: 'post', label: '帖子', emoji: '🔗', onClick: () => setPostOpen(true) },
               { key: 'transfer', label: '转账', emoji: '💰', onClick: () => setTransferOpen(true) },
-              { key: 'file', label: '文件', emoji: '📄', onClick: () => setFileMenuOpen(true) },
+              { key: 'file', label: '文件', emoji: '🔗', onClick: () => setLinkFileOpen(true) },
             ].map((item) => (
               <button
                 key={item.key}
@@ -758,19 +783,6 @@ export default function PhoneChatPage() {
           </div>
         </div>
       )}
-
-      <input
-        ref={fileInputRef}
-        type="file"
-        className="hidden"
-        onChange={(e) => {
-          const f = e.target.files?.[0];
-          e.target.value = '';
-          if (!f) return;
-          const size = f.size >= 1024 * 1024 ? `${(f.size / 1024 / 1024).toFixed(1)}MB` : `${Math.max(1, Math.round(f.size / 1024))}KB`;
-          void sendMessage(`${FILE_PREFIX}${f.name}|${size}`, 'file');
-        }}
-      />
 
       {/* 分享音乐 */}
       {musicOpen && (
@@ -1114,47 +1126,12 @@ export default function PhoneChatPage() {
         </div>
       )}
 
-      {/* 文件：两个入口 */}
-      {fileMenuOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-6"
-          onClick={() => setFileMenuOpen(false)}
-        >
-          <div
-            className="w-full max-w-sm overflow-hidden rounded-2xl bg-white"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <button
-              type="button"
-              onClick={() => {
-                setFileMenuOpen(false);
-                setLinkText('');
-                setLinkFileOpen(true);
-              }}
-              className="w-full border-b border-gray-100 px-4 py-3.5 text-left text-sm text-gray-800 active:bg-gray-50"
-            >
-              复制链接在此
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setFileMenuOpen(false);
-                fileInputRef.current?.click();
-              }}
-              className="w-full px-4 py-3.5 text-left text-sm text-gray-800 active:bg-gray-50"
-            >
-              选择本地文件
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* 粘贴文件链接 */}
+      {/* 分享链接 */}
       {linkFileOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-6">
           <div className="w-full max-w-sm rounded-2xl bg-white p-5">
             <div className="mb-3 flex items-center justify-between">
-              <h3 className="text-sm font-bold text-gray-900">粘贴文件链接</h3>
+              <h3 className="text-sm font-bold text-gray-900">分享链接</h3>
               <button type="button" onClick={() => setLinkFileOpen(false)} aria-label="关闭">
                 <X className="h-5 w-5 text-gray-400" />
               </button>
@@ -1163,17 +1140,18 @@ export default function PhoneChatPage() {
               value={linkText}
               onChange={(e) => setLinkText(e.target.value.slice(0, 1000))}
               rows={3}
-              placeholder="把文件链接粘贴到这里"
+              placeholder="粘贴链接（小说、帖子等网页地址）"
               className="w-full resize-none rounded-xl bg-gray-50 p-3 text-sm outline-none"
             />
+            <p className="mt-2 text-[11px] text-gray-400">每天最多分享 3 次，连续发同一个链接会被拦截。</p>
             <button
               type="button"
               onClick={() => {
                 const link = linkText.trim();
-                if (!link) return toast.error('请粘贴链接');
+                if (!/^https?:\/\//i.test(link)) return toast.error('请粘贴以 http 开头的链接');
                 setLinkFileOpen(false);
                 setLinkText('');
-                void sendMessage(`${FILE_PREFIX}${link}|链接`, 'file');
+                void sendMessage(`${LINK_PREFIX}${link}`, 'file');
               }}
               className="mt-3 w-full rounded-xl bg-[#07c160] py-3 text-sm font-medium text-white"
             >

@@ -461,6 +461,67 @@ async function handleSendCode(request: Request, env: any) {
   return json({ ok: true, cooldown: 60 });
 }
 
+/** 抓取分享链接：优先 Jina Reader，失败退回普通 fetch 提取 title + 正文 */
+async function fetchSharedLink(url: string): Promise<{ ok: boolean; title: string; text: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 9000);
+  try {
+    const res = await fetch(`https://r.jina.ai/${url}`, {
+      signal: controller.signal,
+      headers: { Accept: 'text/plain' },
+    });
+    if (res.ok) {
+      const raw = await res.text();
+      const titleMatch = raw.match(/^Title:\s*(.+)$/m);
+      const body = raw
+        .replace(/^Title:.*$/m, '')
+        .replace(/^URL Source:.*$/m, '')
+        .replace(/^Markdown Content:\s*$/m, '')
+        .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (body) {
+        return {
+          ok: true,
+          title: String(titleMatch?.[1] || url).trim().slice(0, 80),
+          text: body.slice(0, 800),
+        };
+      }
+    }
+  } catch {
+    /* 走降级 */
+  } finally {
+    clearTimeout(timer);
+  }
+
+  try {
+    const res = await fetch(url, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120 Safari/537.36' },
+    });
+    if (res.ok) {
+      const html = await res.text();
+      const title = (html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || '').trim();
+      const text = html
+        .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+        .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      return { ok: true, title: (title || url).slice(0, 80), text: text.slice(0, 800) };
+    }
+  } catch {
+    /* 打不开 */
+  }
+  return { ok: false, title: '', text: '' };
+}
+
+const LINK_DAILY_LIMIT = 3;
+
+function extractFirstUrl(text: string): string {
+  const match = String(text || '').match(/https?:\/\/[^\s"'）)】]+/i);
+  return match ? match[0] : '';
+}
+
 // ---------- 注册 ----------
 async function handleRegister(request: Request, env: any) {
   const body: any = await request.json().catch(() => ({}));
@@ -759,6 +820,39 @@ async function handleChat(request: Request, env: any, ctx?: any) {
     const currentInput =
       [...dialogMessages].reverse().find((m: any) => m.role === 'user')?.content || '';
 
+    // 分享链接：限额 + 去重 + Jina 抓正文
+    let linkSystem = '';
+    const sharedUrl = currentInput ? extractFirstUrl(currentInput) : '';
+    if (sharedUrl) {
+      const today = dayKey();
+      const lastShare: any = await env.DB.prepare(
+        'SELECT url FROM link_shares WHERE user_id = ?1 ORDER BY created_at DESC LIMIT 1',
+      )
+        .bind(user.id)
+        .first();
+      if (lastShare && String(lastShare.url) === sharedUrl) {
+        return fail('这个链接刚刚发过啦，换一个吧', 429);
+      }
+      const dayCount: any = await env.DB.prepare(
+        'SELECT COUNT(*) AS n FROM link_shares WHERE user_id = ?1 AND day = ?2',
+      )
+        .bind(user.id, today)
+        .first();
+      if (Number(dayCount?.n || 0) >= LINK_DAILY_LIMIT) {
+        return fail('今天分享的链接太多啦，明天再来吧', 429);
+      }
+      await env.DB.prepare(
+        'INSERT INTO link_shares (id, user_id, day, url, created_at) VALUES (?1,?2,?3,?4,?5)',
+      )
+        .bind('ls_' + randomHex(8), user.id, today, sharedUrl, new Date().toISOString())
+        .run();
+
+      const parsed = await fetchSharedLink(sharedUrl);
+      linkSystem = parsed.ok
+        ? `[系统提示：用户给你分享了一个网页。标题是：《${parsed.title}》，部分正文如下：${parsed.text}。请根据内容以角色口吻讨论，如果太长没看完就吐槽一下。]`
+        : '[系统提示：用户发了链接但你打不开，请用微信口吻让他直接讲给你听。]';
+    }
+
     const phoneChatId = characterId ? chatIdOf(user.id, characterId, 'phone') : '';
     let phoneHistory: any[] = [];
     if (phoneChatId) {
@@ -797,6 +891,7 @@ async function handleChat(request: Request, env: any, ctx?: any) {
       ...(persona ? [{ role: 'system', content: persona }] : []),
       ...(summaryContent ? [{ role: 'system', content: summaryContent }] : []),
       { role: 'system', content: phoneRules },
+      ...(linkSystem ? [{ role: 'system', content: linkSystem }] : []),
       ...phoneHistory.map((m: any) => ({ role: m.role, content: String(m.content || '') })),
       ...(currentInput ? [{ role: 'user', content: currentInput }] : []),
     ];
