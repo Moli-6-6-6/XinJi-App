@@ -1610,8 +1610,8 @@ const ChatPage: React.FC = () => {
     }
   };
 
-  // 回溯：撤掉这一轮（我发的那句 + AI 的回），把「我刚才说的那句话」放回输入框，改完可以重发
-  const handleRollback = (): void => {
+  // 回溯：撤掉这一轮（我发的那句 + AI 的回），让角色彻底忘掉这段内容，并把这句话放回输入框
+  const handleRollback = async (): Promise<void> => {
     try {
       if (!longPressMsgId) return;
       const targetIndex = messages.findIndex((m: ChatMessage) => m.id === longPressMsgId);
@@ -1632,9 +1632,24 @@ const ChatPage: React.FC = () => {
       }
 
       const cutIndex = userIndex >= 0 ? userIndex : targetIndex;
+      const cutAt = messages[cutIndex]?.createdAt || '';
       const next = messages.slice(0, cutIndex);
       setMessages(next);
       saveMessagesToStorage(characterId, next);
+
+      // 服务端同步删除该时间点之后的消息 + 前情提要，角色才会真的忘记
+      if (cutAt) {
+        try {
+          await fetch(`/api/chats/${encodeURIComponent(characterId)}/forget`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify({ beforeCreatedAt: cutAt }),
+          });
+        } catch {
+          toast.warning('本地已回溯，但云端同步失败，稍后会自动清理');
+        }
+      }
 
       if (userIndex >= 0) {
         const text = messages[userIndex].content || '';

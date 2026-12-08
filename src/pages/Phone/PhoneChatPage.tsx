@@ -642,10 +642,22 @@ export default function PhoneChatPage() {
       return;
     }
     const target = messages[userIdx];
+    const cutAt = target.createdAt || '';
     const next = messages.slice(0, userIdx);
     setMessages(next);
     setInputValue(toReadable(target.content));
     void saveMessages(next);
+    // 服务端也把这之后的内容删掉，角色才会真的忘掉
+    if (cutAt) {
+      void fetch(`/api/chats/${encodeURIComponent(String(characterId))}/forget?channel=phone`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ beforeCreatedAt: cutAt }),
+      }).catch(() => {
+        /* 失败时下次同步会兜底删除 */
+      });
+    }
     setActionTarget(null);
     toast.success('已回溯，消息已放回输入框');
   };

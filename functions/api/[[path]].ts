@@ -2875,6 +2875,34 @@ async function handleExportDeduct(request: Request, env: any, user: any) {
   return json({ success: true, cost, coins: balance - cost, messages });
 }
 
+// ---------- 回溯：从某个时间点之后的内容全部忘掉（含前情提要） ----------
+async function handleChatForget(request: Request, env: any, user: any, characterId: string, channel = 'chat') {
+  if (channel === 'phone' && user.role !== 'admin') return fail('手机模式暂未开放', 403);
+  const body: any = await request.json().catch(() => ({}));
+  const beforeCreatedAt = String(body?.beforeCreatedAt || '').trim();
+  if (!beforeCreatedAt) return fail('缺少回溯位置', 400);
+
+  const chatId = chatIdOf(user.id, characterId, channel);
+  // 该时间点之后的所有消息（含系统前情提要）一并删除，确保角色彻底忘掉
+  await env.DB.prepare('DELETE FROM chat_messages WHERE chat_id = ?1 AND created_at >= ?2')
+    .bind(chatId, beforeCreatedAt)
+    .run();
+
+  const last: any = await env.DB.prepare(
+    'SELECT content FROM chat_messages WHERE chat_id = ?1 AND role != \'system\' ORDER BY created_at DESC, rowid DESC LIMIT 1',
+  )
+    .bind(chatId)
+    .first();
+  const lastMessage = last?.content
+    ? (channel === 'phone' ? phoneReadableContent(String(last.content)) : String(last.content)).slice(0, 300)
+    : '';
+  await env.DB.prepare('UPDATE chats SET last_message = ?1, updated_at = ?2 WHERE id = ?3')
+    .bind(lastMessage, new Date().toISOString(), chatId)
+    .run();
+
+  return json({ ok: true });
+}
+
 async function handleChatDelete(env: any, user: any, characterId: string, channel = 'chat') {  const chatId = chatIdOf(user.id, characterId, channel);
   await env.DB.prepare('DELETE FROM chat_messages WHERE chat_id = ?1').bind(chatId).run();
   await env.DB.prepare('DELETE FROM chats WHERE id = ?1').bind(chatId).run();
@@ -4727,6 +4755,15 @@ export const onRequest = async (ctx: any): Promise<Response> => {
       if (!user) return fail('请先登录', 401);
       const channel = url.searchParams.get('channel') === 'phone' ? 'phone' : 'chat';
       return await handleChatList(env, user, channel);
+    }
+
+    const chatForgetMatch = path.match(/^\/chats\/([^/]+)\/forget$/);
+    if (chatForgetMatch && method === 'POST') {
+      const cid = decodeURIComponent(chatForgetMatch[1]);
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      const channel = url.searchParams.get('channel') === 'phone' ? 'phone' : 'chat';
+      return await handleChatForget(request, env, user, cid, channel);
     }
 
     const chatExportMatch = path.match(/^\/chats\/([^/]+)\/export$/);
