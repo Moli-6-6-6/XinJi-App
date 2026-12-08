@@ -13,8 +13,12 @@ const BG_PRESETS = [
   { key: 'night', label: '夜间', color: '#1f2430' },
 ];
 
-// 使用说明文案（内容待补充）
-const USAGE_TEXT = '使用说明内容待补充。';
+// 使用说明文案
+const USAGE_TEXT = [
+  '扣费规则说明：',
+  '1. 用户每次发送一条消息，获得角色回复后，将进行一次扣费，每次扣 1 币。',
+  '2. 角色主动发出的手机消息不会扣费。',
+].join('\n');
 
 interface Msg {
   id: string;

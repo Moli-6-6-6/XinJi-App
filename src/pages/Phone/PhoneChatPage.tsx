@@ -102,6 +102,9 @@ export default function PhoneChatPage() {
   const [exporting, setExporting] = useState(false);
   const [keyword, setKeyword] = useState('');
   const [bgKey, setBgKey] = useState('default');
+  // 长按消息后的操作菜单
+  const [actionTarget, setActionTarget] = useState<{ message: PhoneMessage; index: number } | null>(null);
+  const longPressTimer = useRef<number | null>(null);
   const [musicOpen, setMusicOpen] = useState(false);
   const [postOpen, setPostOpen] = useState(false);
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
@@ -434,6 +437,99 @@ export default function PhoneChatPage() {
     }
   };
 
+  const copyMessage = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success('已复制');
+    } catch {
+      try {
+        const el = document.createElement('textarea');
+        el.value = text;
+        el.style.position = 'fixed';
+        el.style.opacity = '0';
+        document.body.appendChild(el);
+        el.select();
+        document.execCommand('copy');
+        document.body.removeChild(el);
+        toast.success('已复制');
+      } catch {
+        toast.error('复制失败');
+      }
+    }
+  };
+
+  /** 回溯：删掉这条（及之后的）消息，把它前面那条用户消息放回输入框 */
+  const rollbackTo = (index: number) => {
+    let userIdx = index;
+    if (messages[index]?.role !== 'user') {
+      userIdx = -1;
+      for (let i = index; i >= 0; i--) {
+        if (messages[i].role === 'user') {
+          userIdx = i;
+          break;
+        }
+      }
+    }
+    if (userIdx < 0) {
+      toast.error('没有可回溯的消息');
+      return;
+    }
+    const target = messages[userIdx];
+    const next = messages.slice(0, userIdx);
+    setMessages(next);
+    setInput(toReadable(target.content));
+    void saveMessages(next);
+    setActionTarget(null);
+    toast.success('已回溯，消息已放回输入框');
+  };
+
+  /** 重新生成：删掉这条回复，用前面那条用户消息重新请求 */
+  const regenerateAt = async (index: number) => {
+    if (sending) return;
+    let userIdx = -1;
+    for (let i = index; i >= 0; i--) {
+      if (messages[i].role === 'user') {
+        userIdx = i;
+        break;
+      }
+    }
+    if (userIdx < 0) return;
+    const userMsg = messages[userIdx];
+    const base = messages.slice(0, userIdx + 1);
+    setActionTarget(null);
+    setMessages(base);
+    setSending(true);
+    setTyping(true);
+    try {
+      const reply = await callApi(toReadable(userMsg.content));
+      const finalList = await revealReplies(reply, base);
+      await saveMessages(finalList);
+      void refreshUser();
+    } catch (err) {
+      setTyping(false);
+      toast.error(err instanceof Error ? err.message : '重新生成失败');
+      setMessages(base);
+    } finally {
+      setSending(false);
+      setTyping(false);
+      scrollToBottom();
+    }
+  };
+
+  const startLongPress = (message: PhoneMessage, index: number) => {
+    if (longPressTimer.current) window.clearTimeout(longPressTimer.current);
+    longPressTimer.current = window.setTimeout(() => {
+      setActionTarget({ message, index });
+    }, 450);
+  };
+
+  const cancelLongPress = () => {
+    if (longPressTimer.current) {
+      window.clearTimeout(longPressTimer.current);
+      longPressTimer.current = null;
+    }
+  };
+
   const name = character?.name || '对方';
   const avatar = String(character?.portraitUrl || character?.imageUrl || '');
   const userAvatar = String(user?.avatarUrl || '');
@@ -509,7 +605,17 @@ export default function PhoneChatPage() {
                   {m.content.slice(NOTICE_PREFIX.length)}
                 </div>
               ) : (
-                <div className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                <div
+                  className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                  onTouchStart={() => startLongPress(m, i)}
+                  onTouchEnd={cancelLongPress}
+                  onTouchMove={cancelLongPress}
+                  onTouchCancel={cancelLongPress}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setActionTarget({ message: m, index: i });
+                  }}
+                >
                   {m.role === 'assistant' && (
                     <div className="mr-2 h-10 w-10 shrink-0 overflow-hidden rounded bg-white">
                       {avatar ? (
@@ -952,6 +1058,58 @@ export default function PhoneChatPage() {
                 {exporting ? '导出中…' : '确认导出'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* 长按消息的操作菜单 */}
+      {actionTarget && (
+        <div
+          className="fixed inset-0 z-[60] flex items-end"
+          onClick={() => setActionTarget(null)}
+        >
+          <div className="absolute inset-0 bg-black/40" />
+          <div
+            className="relative w-full rounded-t-2xl bg-white pb-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mx-auto mt-2 h-1 w-10 rounded-full bg-gray-300" />
+            <p className="border-b border-gray-100 px-4 py-3 text-center text-xs text-gray-400">
+              {actionTarget.message.role === 'user' ? '我发送的消息' : '对方发送的消息'}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                void copyMessage(toReadable(actionTarget.message.content));
+                setActionTarget(null);
+              }}
+              className="w-full border-b border-gray-100 px-4 py-3.5 text-left text-sm text-gray-800 active:bg-gray-50"
+            >
+              复制
+            </button>
+            {actionTarget.message.role === 'assistant' && (
+              <button
+                type="button"
+                onClick={() => void regenerateAt(actionTarget.index)}
+                className="w-full border-b border-gray-100 px-4 py-3.5 text-left text-sm text-gray-800 active:bg-gray-50"
+              >
+                重新生成
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => rollbackTo(actionTarget.index)}
+              className="w-full border-b border-gray-100 px-4 py-3.5 text-left text-sm text-gray-800 active:bg-gray-50"
+            >
+              回溯
+            </button>
+            <button
+              type="button"
+              onClick={() => setActionTarget(null)}
+              className="w-full px-4 py-3.5 text-left text-sm text-gray-400 active:bg-gray-50"
+            >
+              取消
+            </button>
           </div>
         </div>
       )}
