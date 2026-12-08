@@ -47,6 +47,7 @@ const COINS_PER_YUAN = 100;
 const COINS_BASIC = 2;
 const COINS_SUPER = 3;
 const COINS_PHONE = 1;
+const PHONE_DAILY_MESSAGE_LIMIT = 500;
 // 成本口径：DeepSeek 官方 API，30 条上下文窗口，约 4000 输入 + 170 输出 tokens
 const COST_BASIC = 0.009;
 const COST_SUPER = 0.009;
@@ -636,6 +637,34 @@ function extractFirstUrl(text: string): string {
   return match ? match[0] : '';
 }
 
+/** 手机模式：把内部标记换成模型可读的纯文本（[[link]] 必须清理，避免原始标记进上下文） */
+function phoneReadableContent(content: string): string {
+  return String(content || '')
+    .replace(/^\[\[transfer\]\]([^|]*)\|?(.*)$/, (_s: string, amt: string, note: string) =>
+      `[转账 ${amt} 元${note ? `，备注：${note}` : ''}]`,
+    )
+    .replace(/^\[\[link\]\](.*)$/, (_s: string, url: string) => `[用户分享的链接：${url}]`)
+    .replace(/^\[\[file\]\]([^|]*)\|?(.*)$/, (_s: string, fname: string, size: string) =>
+      size === '链接' ? `[用户分享的链接：${fname}]` : `[发送了文件：${fname}]`,
+    )
+    .replace(/^\[\[notice\]\](.*)$/, (_s: string, text: string) => text);
+}
+
+/** 手机模式：北京时间当天 0 点对应的 UTC ISO 时间 */
+function phoneDayStartIso(): string {
+  return new Date(Date.parse(`${dayKey()}T00:00:00+08:00`)).toISOString();
+}
+
+/** 手机模式：某用户在某角色下，今天（北京时间）的用户+AI 消息总条数 */
+async function phoneTodayCount(env: any, userId: string, characterId: string): Promise<number> {
+  const row: any = await env.DB.prepare(
+    "SELECT COUNT(1) AS n FROM chat_messages WHERE chat_id = ?1 AND role != 'system' AND created_at >= ?2",
+  )
+    .bind(chatIdOf(userId, characterId, 'phone'), phoneDayStartIso())
+    .first();
+  return Number(row?.n || 0);
+}
+
 // ---------- 注册 ----------
 async function handleRegister(request: Request, env: any) {
   const body: any = await request.json().catch(() => ({}));
@@ -845,8 +874,6 @@ async function handleChat(request: Request, env: any, ctx?: any) {
   const rawMode = String(body?.mode || 'basic');
   const mode: 'basic' | 'super' | 'phone' =
     rawMode === 'phone' ? 'phone' : rawMode === 'super' || rawMode === 'thinking' ? 'super' : 'basic';
-  // 手机模式暂不对普通用户开放，仅管理员可调试
-  if (mode === 'phone' && user.role !== 'admin') return fail('手机模式暂未开放', 403);
   const day = dayKey();
   const limit = Number(env.DAILY_LIMIT || 30);
 
@@ -855,6 +882,21 @@ async function handleChat(request: Request, env: any, ctx?: any) {
     .first();
   if (used && Number(used.count) >= limit) {
     return fail(`今日对话额度已用完（${limit} 条/天），明天再来`, 429);
+  }
+
+  // 手机模式独立限额：该用户在该角色下，今天（北京时间）用户+AI 消息总数不超过 500 条
+  if (mode === 'phone' && characterId) {
+    const phoneUsed = await phoneTodayCount(env, user.id, characterId);
+    if (phoneUsed >= PHONE_DAILY_MESSAGE_LIMIT) {
+      return json(
+        {
+          ok: false,
+          code: 'DAILY_LIMIT_REACHED',
+          message: '今天已经聊了 500 条啦，早点休息，明天见～',
+        },
+        429,
+      );
+    }
   }
 
   let dbCfg: any = await env.DB.prepare(
@@ -980,23 +1022,18 @@ async function handleChat(request: Request, env: any, ctx?: any) {
         .reverse()
         .map((m: any) => ({
           role: m.role,
-          content: String(m.content || '')
-            .replace(/^\[\[transfer\]\]([^|]*)\|?(.*)$/, (_s: string, amt: string, note: string) =>
-              `[转账 ${amt} 元${note ? `，备注：${note}` : ''}]`,
-            )
-            .replace(/^\[\[file\]\]([^|]*)\|?(.*)$/, (_s: string, fname: string) => `[发送了文件：${fname}]`)
-            .replace(/^\[\[notice\]\](.*)$/, (_s: string, text: string) => text),
+          content: phoneReadableContent(String(m.content || '')),
         }));
     }
 
     const phoneRules = [
       '【手机模式规则】',
       `你是「${String(body?.characterName || '对方')}」，正在用手机和用户发微信。这是真人聊天，不是写小说，也不是客服问答。`,
-      '1. 语气：完全口语化，可以用网络用语、省略主语、偶尔错别字，不要书面语，不要端着的"人机感"。',
-      '2. 条数：不要每次都只发一条。大约一半的时候要连发 2~3 条（用 || 分隔），其余时候发 1 条，或者只回「嗯」「？」「……」；可以追问、怼人、撒娇。',
-      '3. 长度：每条不超过 20 字，总字数控制在 20~40 字。不要每句都完整，不要总结，不要解释。',
-      '4. 禁止：不要括号里的动作描写！不要旁白！不要心理独白！不要"作为AI"之类的自我说明。',
-      '5. 多条消息必须用 || 分隔，例如：在干嘛？||吃饭没？||想你。单条就正常输出，不要加分隔符。',
+      '1. 语感：极度口语化，多用短句和语气词（啊、呢、吧），可以用网络用语、省略主语、偶尔错别字。绝对不要像客服一样完整、礼貌、端着地回答。',
+      '2. 条数：每次回复必须包含 2~4 条短消息，必须用 || 分隔；总字数控制在 50~80 字。例如：在干嘛？||刚下班累死了||你呢。',
+      '3. 长度：每条不超过 25 字，宁可短、碎、跳，也不要长篇大论或总结。',
+      '4. 情绪：如果用户只发表情包、敷衍（嗯/哦/随便/……），你必须连续追问或表达小情绪，例如：就这？||不想理我？||说话啊。',
+      '5. 禁止：不要括号里的动作描写！不要旁白！不要心理独白！不要"作为AI"之类的自我说明。',
       '6. 只输出消息本身，不要加引号、不要加编号、不要解释。',
     ].join('\n');
 
@@ -1025,7 +1062,7 @@ async function handleChat(request: Request, env: any, ctx?: any) {
       role: 'system',
       content:
         String(trimmed[0].content || '') +
-        '\n【手机聊天模式】你们正在用手机发消息：每条回复 1~3 句口语化的短消息，不要写括号动作、不要长段描写，像微信聊天一样自然。',
+        '\n【手机聊天模式】你们正在用手机发消息：每次回复必须拆成 2~4 条口语化短消息，用 || 分隔，总字数 50~80 字，不要写括号动作、不要长段描写，像微信聊天一样自然。',
     };
   }
 
@@ -1155,6 +1192,107 @@ async function handleChat(request: Request, env: any, ctx?: any) {
   }
 
   return response;
+}
+
+// ---------- 手机模式：触发式主动消息（单独接口，不扣币）----------
+async function handlePhoneProactive(request: Request, env: any) {
+  const user = await getSessionUser(env, request);
+  if (!user) return fail('请先登录', 401);
+  if (user.status === 'banned') return fail('账号已被封禁，如有疑问请联系管理员', 403);
+
+  const body: any = await request.json().catch(() => ({}));
+  const trigger = String(body?.trigger || '').trim();
+  if (!trigger.includes('SYSTEM_TRIGGER')) return fail('无效的触发指令');
+
+  const characterId = String(body?.characterId || '').trim();
+  if (!characterId) return fail('缺少角色');
+
+  let cfg: any = await env.DB.prepare(
+    'SELECT base_url, api_key, model FROM model_providers WHERE mode = ?1 AND is_active = 1 LIMIT 1',
+  )
+    .bind('phone')
+    .first();
+  if (!cfg) {
+    cfg = await env.DB.prepare(
+      "SELECT base_url, api_key, model FROM model_providers WHERE mode = 'basic' AND is_active = 1 LIMIT 1",
+    ).first();
+  }
+  const base = String(cfg?.base_url || env.CHAT_BASE_URL || '').replace(/\/+$/, '');
+  const key = cfg?.api_key || env.CHAT_API_KEY;
+  const model = cfg?.model || env.CHAT_MODEL_BASIC;
+  if (!base || !key || !model) return fail('服务端模型未配置，请联系管理员', 500);
+
+  const ch: any = await env.DB.prepare(
+    'SELECT name, personality, appearance, background FROM characters WHERE id = ?1',
+  )
+    .bind(characterId)
+    .first()
+    .catch(() => null);
+  const name = String(ch?.name || body?.characterName || '对方');
+  const persona = [
+    `你就是「${name}」本人，不要承认自己是 AI。`,
+    ch?.personality ? `性格：${ch.personality}` : '',
+    ch?.appearance ? `外貌：${ch.appearance}` : '',
+    ch?.background ? `背景：${ch.background}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const summaryRow: any = await env.DB.prepare(
+    "SELECT content FROM chat_messages WHERE chat_id = ?1 AND role = 'system' AND content LIKE '【前情提要】%' ORDER BY created_at DESC LIMIT 1",
+  )
+    .bind(chatIdOf(user.id, characterId))
+    .first()
+    .catch(() => null);
+  const summaryContent = String(summaryRow?.content || '');
+
+  const hist: any = await env.DB.prepare(
+    "SELECT role, content FROM chat_messages WHERE chat_id = ?1 AND role != 'system' ORDER BY created_at DESC, rowid DESC LIMIT 10",
+  )
+    .bind(chatIdOf(user.id, characterId, 'phone'))
+    .all()
+    .catch(() => null);
+  const phoneHistory = (hist?.results || []).slice().reverse().map((m: any) => ({
+    role: m.role,
+    content: phoneReadableContent(String(m.content || '')),
+  }));
+
+  const nowText = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 16).replace('T', ' ');
+  const proactiveRules = [
+    '【手机模式·主动消息】',
+    `现在是北京时间 ${nowText}。用户刚回到聊天，距离上次对话已经有一段时间了。`,
+    `你是「${name}」，正在用微信和用户聊天。请主动发 1~2 条短消息，用 || 分隔，总字数 20~40 字。`,
+    '语气极度口语化、有真人情绪：可以问「在干嘛？」「怎么才来？」，可以撒娇、嘀咕、假装生气，不要像客服。',
+    '禁止括号动作、旁白、心理独白，不要解释，只输出消息本身。',
+  ].join('\n');
+
+  const upstream = await fetch(base + '/chat/completions', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model,
+      messages: [
+        { role: 'system', content: persona },
+        ...(summaryContent ? [{ role: 'system', content: summaryContent }] : []),
+        { role: 'system', content: proactiveRules },
+        ...phoneHistory,
+        { role: 'user', content: trigger },
+      ],
+      stream: false,
+      thinking: { type: 'disabled' },
+      temperature: 1.0,
+      max_tokens: 200,
+    }),
+  }).catch(() => null);
+
+  if (!upstream || !upstream.ok) {
+    console.warn('[phone proactive] upstream error', upstream?.status);
+    return fail('主动消息生成失败', 502);
+  }
+  const data: any = await upstream.json().catch(() => null);
+  const message = String(data?.choices?.[0]?.message?.content || '').trim().slice(0, 300);
+  if (!message) return fail('主动消息生成失败', 502);
+  return json({ ok: true, message });
 }
 
 // ---------- 智能记忆压缩（Memory Summarization）----------
@@ -2317,7 +2455,7 @@ async function handleChatMessages(env: any, user: any, characterId: string, chan
   )
     .bind(chatId)
     .all();
-  return json({
+  const payload: any = {
     messages: (res.results || []).map((r: any) => ({
       id: r.id,
       conversationId: characterId,
@@ -2325,21 +2463,26 @@ async function handleChatMessages(env: any, user: any, characterId: string, chan
       content: r.content,
       createdAt: r.created_at,
     })),
-  });
+  };
+  if (channel === 'phone') {
+    payload.todayCount = await phoneTodayCount(env, user.id, characterId);
+    payload.dailyLimit = PHONE_DAILY_MESSAGE_LIMIT;
+  }
+  return json(payload);
 }
 
 async function handleChatSync(request: Request, env: any, user: any, characterId: string, channel = 'chat') {
   const body: any = await request.json().catch(() => ({}));
   // body.channel 优先：手机聊天页是 POST 到 /chats/:id 并带 channel，不能只认 query
   const effectiveChannel = body?.channel === 'phone' ? 'phone' : channel;
-  if (effectiveChannel === 'phone' && user.role !== 'admin') {
-    return fail('手机模式暂未开放', 403);
-  }
   const incoming: any[] = Array.isArray(body.messages) ? body.messages : [];
   const chatId = chatIdOf(user.id, characterId, effectiveChannel);
   const now = new Date().toISOString();
   const lastMessage = incoming.length
-    ? String(incoming[incoming.length - 1].content || '').slice(0, 300)
+    ? (effectiveChannel === 'phone'
+        ? phoneReadableContent(String(incoming[incoming.length - 1].content || ''))
+        : String(incoming[incoming.length - 1].content || '')
+      ).slice(0, 300)
     : '';
 
   await env.DB.prepare(
@@ -2400,7 +2543,12 @@ async function handleChatSync(request: Request, env: any, user: any, characterId
   }
   for (const m of incoming) {
     const id = String(m?.id || '');
-    const content = String(m?.content || '');
+    const rawContent = String(m?.content || '');
+    // 手机聊天：[[link]] 不按原始标记落库，统一存成模型可读的纯文本；转账/文件标记保留以维持卡片渲染
+    const content =
+      effectiveChannel === 'phone'
+        ? rawContent.replace(/^\[\[link\]\](.*)$/, (_s: string, url: string) => `[用户分享的链接：${url}]`)
+        : rawContent;
     if (!id || !content) continue;
     const role = m?.role === 'assistant' ? 'assistant' : 'user';
     const createdAt = String(m?.createdAt || now);
@@ -2438,7 +2586,6 @@ function readableForExport(content: string): string {
 }
 
 async function handleChatExport(env: any, user: any, characterId: string, channel = 'chat') {
-  if (channel === 'phone' && user.role !== 'admin') return fail('手机模式暂未开放', 403);
   const chatId = chatIdOf(user.id, characterId, channel);
 
   const balRow: any = await env.DB.prepare('SELECT coins FROM users WHERE id = ?1').bind(user.id).first();
@@ -4122,6 +4269,7 @@ export const onRequest = async (ctx: any): Promise<Response> => {
       return fail('请使用注册页面完成注册', 410);
     }
 
+    if (path === '/phone/proactive' && method === 'POST') return await handlePhoneProactive(request, env);
     if (path === '/chat' && method === 'POST') return await handleChat(request, env, ctx);
 
     if (path === '/upload' && method === 'POST') {
@@ -4374,7 +4522,6 @@ export const onRequest = async (ctx: any): Promise<Response> => {
     if (path === '/chats' && method === 'GET') {      const user = await getSessionUser(env, request);
       if (!user) return fail('请先登录', 401);
       const channel = url.searchParams.get('channel') === 'phone' ? 'phone' : 'chat';
-      if (channel === 'phone' && user.role !== 'admin') return fail('手机模式暂未开放', 403);
       return await handleChatList(env, user, channel);
     }
 
@@ -4393,7 +4540,6 @@ export const onRequest = async (ctx: any): Promise<Response> => {
       const user = await getSessionUser(env, request);
       if (!user) return fail('请先登录', 401);
       const queryChannel = url.searchParams.get('channel') === 'phone' ? 'phone' : 'chat';
-      if (queryChannel === 'phone' && user.role !== 'admin') return fail('手机模式暂未开放', 403);
       if (method === 'GET') return await handleChatMessages(env, user, cid, queryChannel);
       if (method === 'PUT' || method === 'POST') return await handleChatSync(request, env, user, cid, queryChannel);
       if (method === 'DELETE') return await handleChatDelete(env, user, cid, queryChannel);

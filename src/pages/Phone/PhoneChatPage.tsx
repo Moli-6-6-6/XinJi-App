@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Plus, Send, X, MoreHorizontal, FileText, Check } from 'lucide-react';
+import { ArrowLeft, Plus, Send, X, MoreHorizontal, FileText, Check, ExternalLink } from 'lucide-react';
 import { toast } from 'sonner';
 import { Capacitor } from '@capacitor/core';
 import { Keyboard } from '@capacitor/keyboard';
@@ -23,6 +23,8 @@ const PHONE_USAGE_NOTE =
 
 const BUBBLE_DELAY_MS = 800;
 const TIME_GAP_MS = 5 * 60 * 1000;
+// 手机模式每日消息上限（用户+AI，按北京时间自然日）
+const PHONE_DAILY_MESSAGE_LIMIT = 500;
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const pad2 = (n: number) => String(n).padStart(2, '0');
@@ -42,6 +44,7 @@ function formatTimeLabel(iso: string): string {
 const TRANSFER_PREFIX = '[[transfer]]';
 const FILE_PREFIX = '[[file]]';
 const LINK_PREFIX = '[[link]]';
+const LINK_TEXT_PREFIX = '[用户分享的链接：';
 const NOTICE_PREFIX = '[[notice]]';
 
 function parseTransfer(content: string): { amount: string; note: string } | null {
@@ -63,9 +66,13 @@ function parseFile(content: string): { name: string; size: string } | null {
   return { name: name || '文件', size: size || '' };
 }
 
-/** 分享链接：新格式 [[link]]URL，兼容旧格式 [[file]]URL|链接 */
+/** 分享链接：新格式 [[link]]URL，兼容旧格式 [[file]]URL|链接 与落库后的 [用户分享的链接：URL] */
 function parseLink(content: string): string | null {
   if (content.startsWith(LINK_PREFIX)) return content.slice(LINK_PREFIX.length).trim();
+  if (content.startsWith(LINK_TEXT_PREFIX)) {
+    const rest = content.slice(LINK_TEXT_PREFIX.length);
+    return (rest.endsWith(']') ? rest.slice(0, -1) : rest).trim();
+  }
   const legacy = parseFile(content);
   if (legacy && legacy.size === '链接') return legacy.name;
   return null;
@@ -126,9 +133,14 @@ export default function PhoneChatPage() {
   const [transferAmount, setTransferAmount] = useState('');
   const [transferNote, setTransferNote] = useState('');
   const [kbHeight, setKbHeight] = useState(0);
+  const [dailyLimitOpen, setDailyLimitOpen] = useState(false);
+  const [limitReached, setLimitReached] = useState(false);
+  const todayCountRef = useRef(0);
   const listRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const userRef = useRef(user);
+  const characterRef = useRef<Character | null>(null);
+  const proactiveRef = useRef(false);
   useEffect(() => {
     userRef.current = user;
   }, [user]);
@@ -184,12 +196,14 @@ export default function PhoneChatPage() {
       navigate('/login', { replace: true });
       return;
     }
-    if (userRef.current.role !== 'admin') {
-      toast.error('手机模式暂未开放');
-      navigate(-1);
-      return;
-    }
     let cancelled = false;
+    const activeKey = `phone_last_active_${characterId}`;
+    let lastActive = 0;
+    try {
+      lastActive = Number(localStorage.getItem(activeKey) || 0);
+    } catch {
+      lastActive = 0;
+    }
     void (async () => {
       try {
         const res = await fetch(`/api/characters/${encodeURIComponent(characterId)}`, {
@@ -197,19 +211,31 @@ export default function PhoneChatPage() {
         });
         if (res.ok) {
           const data = await res.json().catch(() => ({}));
-          if (!cancelled) setCharacter(data?.character || data);
+          const ch = (data?.character || data) as Character;
+          if (!cancelled) {
+            characterRef.current = ch;
+            setCharacter(ch);
+          }
         }
       } catch {
         /* ignore */
       }
+      let loaded: PhoneMessage[] = [];
       try {
         const res = await fetch(`/api/chats/${encodeURIComponent(characterId)}?channel=phone`, {
           credentials: 'same-origin',
         });
         if (res.ok) {
           const data = await res.json().catch(() => ({}));
-          const list: PhoneMessage[] = Array.isArray(data.messages) ? data.messages : [];
-          if (!cancelled) setMessages(list);
+          loaded = Array.isArray(data.messages) ? data.messages : [];
+          if (!cancelled) setMessages(loaded);
+          const todayCount = Number(data?.todayCount || 0);
+          const dailyLimit = Number(data?.dailyLimit || PHONE_DAILY_MESSAGE_LIMIT);
+          todayCountRef.current = todayCount;
+          if (!cancelled && todayCount >= dailyLimit) {
+            setLimitReached(true);
+            setDailyLimitOpen(true);
+          }
         }
       } catch {
         /* ignore */
@@ -217,12 +243,36 @@ export default function PhoneChatPage() {
       if (!cancelled) {
         setLoading(false);
         scrollToBottom();
+        // 触发式主动消息：距上次操作超过 1 小时，且已有聊天记录
+        if (loaded.length > 0 && lastActive > 0 && Date.now() - lastActive > 60 * 60 * 1000) {
+          void triggerProactive(loaded);
+        }
+        try {
+          localStorage.setItem(activeKey, String(Date.now()));
+        } catch {
+          /* ignore */
+        }
       }
     })();
     return () => {
       cancelled = true;
     };
   }, [characterId, navigate]);
+
+  // 达到每日上限后禁用输入，北京时间次日 0 点自动恢复
+  useEffect(() => {
+    if (!limitReached) return;
+    const now = Date.now();
+    const bjNow = now + 8 * 60 * 60 * 1000;
+    const nextMidnightBj = (Math.floor(bjNow / 86400000) + 1) * 86400000;
+    const waitMs = Math.max(1000, nextMidnightBj - 8 * 60 * 60 * 1000 - now);
+    const timer = window.setTimeout(() => {
+      todayCountRef.current = 0;
+      setLimitReached(false);
+      setDailyLimitOpen(false);
+    }, waitMs);
+    return () => window.clearTimeout(timer);
+  }, [limitReached]);
 
   const saveMessages = async (list: PhoneMessage[]) => {
     try {
@@ -232,10 +282,10 @@ export default function PhoneChatPage() {
         credentials: 'same-origin',
         body: JSON.stringify({
           channel: 'phone',
-          characterName: character?.name || '',
-          portraitUrl: character?.portraitUrl || character?.imageUrl || '',
-          gradientFrom: character?.gradientFrom || '',
-          gradientTo: character?.gradientTo || '',
+          characterName: characterRef.current?.name || character?.name || '',
+          portraitUrl: characterRef.current?.portraitUrl || characterRef.current?.imageUrl || '',
+          gradientFrom: characterRef.current?.gradientFrom || '',
+          gradientTo: characterRef.current?.gradientTo || '',
           messages: list.map((m) => ({
             id: m.id,
             role: m.role,
@@ -287,6 +337,11 @@ export default function PhoneChatPage() {
     });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
+      if (data?.code === 'DAILY_LIMIT_REACHED') {
+        const err = new Error(data?.message || '今日消息已达上限') as Error & { code?: string };
+        err.code = 'DAILY_LIMIT_REACHED';
+        throw err;
+      }
       throw new Error(data?.message || data?.error?.message || '发送失败');
     }
     const reader = res.body?.getReader();
@@ -323,7 +378,7 @@ export default function PhoneChatPage() {
       .split('||')
       .map((s) => s.trim())
       .filter(Boolean)
-      .slice(0, 3);
+      .slice(0, 4);
     if (parts.length === 0) throw new Error('没有收到回复');
 
     let acc = base;
@@ -343,9 +398,50 @@ export default function PhoneChatPage() {
     return acc;
   };
 
+  const markActive = () => {
+    try {
+      localStorage.setItem(`phone_last_active_${characterId}`, String(Date.now()));
+    } catch {
+      /* ignore */
+    }
+  };
+
+  /** 触发式主动消息：单独接口，不扣币 */
+  const triggerProactive = async (base: PhoneMessage[]) => {
+    if (proactiveRef.current || !characterId) return;
+    proactiveRef.current = true;
+    setTyping(true);
+    try {
+      const res = await fetch('/api/phone/proactive', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          characterId,
+          characterName: characterRef.current?.name || '',
+          trigger: '[SYSTEM_TRIGGER: 模拟用户刚回来]',
+        }),
+      });
+      if (!res.ok) throw new Error('主动消息失败');
+      const data = await res.json().catch(() => ({}));
+      const text = String(data?.message || '').trim();
+      if (!text) throw new Error('主动消息为空');
+      const finalList = await revealReplies(text, base);
+      await saveMessages(finalList);
+    } catch (err) {
+      console.warn('[phone proactive]', err);
+      setTyping(false);
+    }
+  };
+
   const sendMessage = async (raw: string, kind: PhoneMessage['kind'] = 'text') => {
     const content = raw.trim();
     if (!content || sending || !characterId) return;
+    if (limitReached || todayCountRef.current >= PHONE_DAILY_MESSAGE_LIMIT) {
+      setLimitReached(true);
+      setDailyLimitOpen(true);
+      return;
+    }
     setSending(true);
     setTyping(true);
     const userMsg: PhoneMessage = {
@@ -358,6 +454,7 @@ export default function PhoneChatPage() {
     const withUser = [...messages, userMsg];
     setMessages(withUser);
     setInput('');
+    markActive();
     scrollToBottom();
     try {
       // 转账：角色马上收到钱，先出一条「已收款」卡片，再等文字回复
@@ -377,9 +474,16 @@ export default function PhoneChatPage() {
       }
       const reply = await callApi(toReadable(content));
       const finalList = await revealReplies(reply, base);
+      todayCountRef.current += 1 + Math.max(0, finalList.length - base.length);
       await saveMessages(finalList);
       void refreshUser();
     } catch (err) {
+      if ((err as { code?: string })?.code === 'DAILY_LIMIT_REACHED') {
+        setMessages(messages);
+        setLimitReached(true);
+        setDailyLimitOpen(true);
+        return;
+      }
       const message = err instanceof Error ? err.message : '发送失败';
       console.error('[phone chat]', err);
       setTyping(false);
@@ -497,6 +601,11 @@ export default function PhoneChatPage() {
   /** 重新生成：删掉这条回复，用前面那条用户消息重新请求 */
   const regenerateAt = async (index: number) => {
     if (sending) return;
+    if (limitReached || todayCountRef.current >= PHONE_DAILY_MESSAGE_LIMIT) {
+      setLimitReached(true);
+      setDailyLimitOpen(true);
+      return;
+    }
     let userIdx = -1;
     for (let i = index; i >= 0; i--) {
       if (messages[i].role === 'user') {
@@ -518,6 +627,12 @@ export default function PhoneChatPage() {
       void refreshUser();
     } catch (err) {
       setTyping(false);
+      if ((err as { code?: string })?.code === 'DAILY_LIMIT_REACHED') {
+        setLimitReached(true);
+        setDailyLimitOpen(true);
+        setMessages(base);
+        return;
+      }
       toast.error(err instanceof Error ? err.message : '重新生成失败');
       setMessages(base);
     } finally {
@@ -679,8 +794,21 @@ export default function PhoneChatPage() {
                           <p className="text-[11px] text-gray-400">链接</p>
                         </div>
                       </div>
-                      <div className="border-t border-gray-100 px-3 py-1 text-[11px] text-gray-400">
-                        网页链接
+                      <div className="flex items-center justify-between border-t border-gray-100 py-1 pl-3 pr-2 text-[11px] text-gray-400">
+                        <span>网页链接</span>
+                        <button
+                          type="button"
+                          aria-label="打开链接"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            window.open(link, '_blank', 'noopener,noreferrer');
+                          }}
+                          onTouchStart={(e) => e.stopPropagation()}
+                          className="flex items-center gap-1 rounded-full px-2 py-1 text-[#4a90e2] active:bg-gray-100"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                          打开
+                        </button>
                       </div>
                     </div>
                   ) : file ? (
@@ -736,7 +864,8 @@ export default function PhoneChatPage() {
         <button
           type="button"
           onClick={() => setShowActions((v) => !v)}
-          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-gray-300 text-gray-700"
+          disabled={limitReached}
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-gray-300 text-gray-700 disabled:opacity-40"
           aria-label="更多"
         >
           <Plus className="h-5 w-5" />
@@ -746,19 +875,20 @@ export default function PhoneChatPage() {
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onFocus={() => scrollToBottom()}
+          disabled={limitReached}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
               e.preventDefault();
               void sendMessage(input);
             }
           }}
-          placeholder="自由输入..."
-          className="min-w-0 flex-1 rounded-md bg-white px-3 py-2 text-sm text-gray-900 outline-none"
+          placeholder={limitReached ? '今日已达 500 条上限，明天再来' : '自由输入...'}
+          className="min-w-0 flex-1 rounded-md bg-white px-3 py-2 text-sm text-gray-900 outline-none disabled:bg-gray-100 disabled:text-gray-400"
         />
         <button
           type="button"
           onClick={() => void sendMessage(input)}
-          disabled={sending || !input.trim()}
+          disabled={sending || limitReached || !input.trim()}
           className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#07c160] text-white disabled:opacity-40"
           aria-label="发送"
         >
@@ -1166,6 +1296,29 @@ export default function PhoneChatPage() {
               className="mt-3 w-full rounded-xl bg-[#07c160] py-3 text-sm font-medium text-white"
             >
               发送
+            </button>
+          </div>
+        </div>
+      )}
+      {/* 每日消息上限提示 */}
+      {dailyLimitOpen && (
+        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/50 px-6 backdrop-blur-sm">
+          <div className="w-full max-w-sm rounded-3xl bg-white px-6 pb-6 pt-7 text-center shadow-2xl">
+            <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-gradient-to-br from-amber-100 to-rose-100 text-3xl">
+              🌙
+            </div>
+            <h3 className="mt-4 text-lg font-bold leading-6 text-gray-900">
+              【今天已经聊了 500 条啦】
+            </h3>
+            <p className="mt-2 text-sm leading-6 text-gray-500">
+              聊得太晚容易伤身体，早点休息，我们明天见哦～
+            </p>
+            <button
+              type="button"
+              onClick={() => setDailyLimitOpen(false)}
+              className="mt-6 h-11 w-full rounded-full bg-black text-sm font-medium text-white active:scale-[0.98]"
+            >
+              知道啦
             </button>
           </div>
         </div>

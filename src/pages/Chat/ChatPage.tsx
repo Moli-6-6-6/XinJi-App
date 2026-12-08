@@ -2387,19 +2387,16 @@ const ChatPage: React.FC = () => {
                     setExportStep('format');
                   },
                 },
-                ...(user?.role === 'admin'
-                  ? [
-                      {
-                        key: 'phone',
-                        label: '手机聊天',
-                        icon: Smartphone,
-                        onClick: () => {
-                          setShowActions(false);
-                          navigate(`/phone/${characterId}`);
-                        },
-                      },
-                    ]
-                  : []),              ].map((item) => {
+                {
+                  key: 'phone',
+                  label: '手机聊天',
+                  icon: Smartphone,
+                  onClick: () => {
+                    setShowActions(false);
+                    navigate(`/phone/${characterId}`);
+                  },
+                },
+              ].map((item) => {
                 const Icon = item.icon;
                 return (
                   <button
