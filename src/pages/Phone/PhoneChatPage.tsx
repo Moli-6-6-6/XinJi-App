@@ -88,6 +88,9 @@ export default function PhoneChatPage() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [musicOpen, setMusicOpen] = useState(false);
   const [postOpen, setPostOpen] = useState(false);
+  const [fileMenuOpen, setFileMenuOpen] = useState(false);
+  const [linkFileOpen, setLinkFileOpen] = useState(false);
+  const [linkText, setLinkText] = useState('');
   const [transferOpen, setTransferOpen] = useState(false);
   const [shareText, setShareText] = useState('');
   const [transferAmount, setTransferAmount] = useState('');
@@ -477,25 +480,25 @@ export default function PhoneChatPage() {
                   )}
 
                   {transfer ? (
-                    <div className="relative w-[240px]">
+                    <div className="relative w-[196px]">
                       <div
-                        className={`absolute top-[22px] z-0 h-3 w-3 rotate-45 bg-[#f6c79c] ${
+                        className={`absolute top-[18px] z-0 h-2.5 w-2.5 rotate-45 bg-[#f6c79c] ${
                           m.role === 'user' ? '-right-1' : '-left-1'
                         }`}
                       />
-                      <div className="relative z-10 overflow-hidden rounded-[6px] bg-[#f6c79c] px-4 pb-2 pt-4">
-                        <div className="flex items-center gap-3">
-                          <div className="flex h-[52px] w-[52px] shrink-0 items-center justify-center rounded-full border-[3px] border-white/85 text-white/85">
-                            <Check className="h-7 w-7" strokeWidth={3} />
+                      <div className="relative z-10 overflow-hidden rounded-[6px] bg-[#f6c79c] px-3 pb-1.5 pt-3">
+                        <div className="flex items-center gap-2.5">
+                          <div className="flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-full border-[2.5px] border-white/85 text-white/85">
+                            <Check className="h-5 w-5" strokeWidth={3} />
                           </div>
                           <div className="min-w-0 flex-1">
-                            <p className="text-[17px] leading-6 text-white">¥{transfer.amount}</p>
-                            <p className="text-[15px] leading-5 text-white/85">
+                            <p className="text-[15px] leading-5 text-white">¥{transfer.amount}</p>
+                            <p className="text-[13px] leading-4 text-white/85">
                               {m.role === 'user' ? '已被接收' : '已收款'}
                             </p>
                           </div>
                         </div>
-                        <p className="mt-3 truncate text-[12px] text-white/60">
+                        <p className="mt-2 truncate text-[11px] text-white/60">
                           转账{transfer.note ? ` · ${transfer.note}` : ''}
                         </p>
                       </div>
@@ -592,7 +595,7 @@ export default function PhoneChatPage() {
               { key: 'music', label: '音乐', emoji: '🎵', onClick: () => setMusicOpen(true) },
               { key: 'post', label: '帖子', emoji: '🔗', onClick: () => setPostOpen(true) },
               { key: 'transfer', label: '转账', emoji: '💰', onClick: () => setTransferOpen(true) },
-              { key: 'file', label: '文件', emoji: '📄', onClick: () => fileInputRef.current?.click() },
+              { key: 'file', label: '文件', emoji: '📄', onClick: () => setFileMenuOpen(true) },
             ].map((item) => (
               <button
                 key={item.key}
@@ -737,6 +740,82 @@ export default function PhoneChatPage() {
               转账
             </button>
             <p className="mt-2 text-center text-[11px] text-gray-400">该转账不会用到你的真实财产</p>
+          </div>
+        </div>
+      )}
+
+      {/* 文件：两个入口 */}
+      {fileMenuOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-6"
+          onClick={() => setFileMenuOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm overflow-hidden rounded-2xl bg-white"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setFileMenuOpen(false);
+                setLinkText('');
+                setLinkFileOpen(true);
+              }}
+              className="w-full border-b border-gray-100 px-4 py-3.5 text-left text-sm text-gray-800 active:bg-gray-50"
+            >
+              粘贴链接
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setFileMenuOpen(false);
+                fileInputRef.current?.click();
+              }}
+              className="w-full border-b border-gray-100 px-4 py-3.5 text-left text-sm text-gray-800 active:bg-gray-50"
+            >
+              选择本地文件
+            </button>
+            <button
+              type="button"
+              onClick={() => setFileMenuOpen(false)}
+              className="w-full px-4 py-3.5 text-left text-sm text-gray-400 active:bg-gray-50"
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 粘贴文件链接 */}
+      {linkFileOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-6">
+          <div className="w-full max-w-sm rounded-2xl bg-white p-5">
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-gray-900">粘贴文件链接</h3>
+              <button type="button" onClick={() => setLinkFileOpen(false)} aria-label="关闭">
+                <X className="h-5 w-5 text-gray-400" />
+              </button>
+            </div>
+            <textarea
+              value={linkText}
+              onChange={(e) => setLinkText(e.target.value.slice(0, 1000))}
+              rows={3}
+              placeholder="把文件链接粘贴到这里"
+              className="w-full resize-none rounded-xl bg-gray-50 p-3 text-sm outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                const link = linkText.trim();
+                if (!link) return toast.error('请粘贴链接');
+                setLinkFileOpen(false);
+                setLinkText('');
+                void sendMessage(`${FILE_PREFIX}${link}|链接`, 'file');
+              }}
+              className="mt-3 w-full rounded-xl bg-[#07c160] py-3 text-sm font-medium text-white"
+            >
+              发送
+            </button>
           </div>
         </div>
       )}
