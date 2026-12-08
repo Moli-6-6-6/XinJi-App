@@ -517,6 +517,46 @@ async function fetchSharedLink(url: string): Promise<{ ok: boolean; title: strin
 
 const LINK_DAILY_LIMIT = 3;
 
+/** 处理分享链接：限额、去重、抓正文；返回要注入的 system 文案 */
+async function resolveSharedLink(
+  env: any,
+  user: any,
+  text: string,
+): Promise<{ error?: Response; system?: string }> {
+  const url = extractFirstUrl(text);
+  if (!url) return {};
+
+  const today = dayKey();
+  const lastShare: any = await env.DB.prepare(
+    'SELECT url FROM link_shares WHERE user_id = ?1 ORDER BY created_at DESC LIMIT 1',
+  )
+    .bind(user.id)
+    .first();
+  if (lastShare && String(lastShare.url) === url) {
+    return { error: fail('这个链接刚刚发过啦，换一个吧', 429) };
+  }
+  const dayCount: any = await env.DB.prepare(
+    'SELECT COUNT(*) AS n FROM link_shares WHERE user_id = ?1 AND day = ?2',
+  )
+    .bind(user.id, today)
+    .first();
+  if (Number(dayCount?.n || 0) >= LINK_DAILY_LIMIT) {
+    return { error: fail('今天分享的链接太多啦，明天再来吧', 429) };
+  }
+  await env.DB.prepare(
+    'INSERT INTO link_shares (id, user_id, day, url, created_at) VALUES (?1,?2,?3,?4,?5)',
+  )
+    .bind('ls_' + randomHex(8), user.id, today, url, new Date().toISOString())
+    .run();
+
+  const parsed = await fetchSharedLink(url);
+  return {
+    system: parsed.ok
+      ? `[系统提示：用户给你分享了一个网页。标题是：《${parsed.title}》，部分正文如下：${parsed.text}。请根据内容以角色口吻讨论，如果太长没看完就吐槽一下。]`
+      : '[系统提示：用户发了链接但你打不开，请用微信口吻让他直接讲给你听。]',
+  };
+}
+
 // ---------- 深层记忆回溯：关键词提取 ----------
 const MEMORY_STOPWORDS = new Set([
   '的', '了', '吗', '呢', '吧', '啊', '呀', '哦', '嗯', '是', '在', '有', '和', '就', '都', '也',
@@ -905,6 +945,18 @@ async function handleChat(request: Request, env: any, ctx?: any) {
     memorySystem = '';
   }
 
+  // 分享链接（三种模式通用）：只有当前输入里带 URL 才抓取并注入
+  let linkSystem = '';
+  try {
+    const lastUserText =
+      [...dialogMessages].reverse().find((m: any) => m.role === 'user')?.content || '';
+    const linkResult = await resolveSharedLink(env, user, lastUserText);
+    if (linkResult.error) return linkResult.error;
+    linkSystem = linkResult.system || '';
+  } catch {
+    linkSystem = '';
+  }
+
   // 顺序固定：system 提示词 → 前情提要 → 完整历史，绝不做滑动窗口裁剪
   // 手机模式：主聊天摘要 + 手机规则 + 手机端最近 15 条 + 当前输入（只发一次请求）
   let trimmed: any[] = [];
@@ -913,38 +965,6 @@ async function handleChat(request: Request, env: any, ctx?: any) {
     const currentInput =
       [...dialogMessages].reverse().find((m: any) => m.role === 'user')?.content || '';
 
-    // 分享链接：限额 + 去重 + Jina 抓正文
-    let linkSystem = '';
-    const sharedUrl = currentInput ? extractFirstUrl(currentInput) : '';
-    if (sharedUrl) {
-      const today = dayKey();
-      const lastShare: any = await env.DB.prepare(
-        'SELECT url FROM link_shares WHERE user_id = ?1 ORDER BY created_at DESC LIMIT 1',
-      )
-        .bind(user.id)
-        .first();
-      if (lastShare && String(lastShare.url) === sharedUrl) {
-        return fail('这个链接刚刚发过啦，换一个吧', 429);
-      }
-      const dayCount: any = await env.DB.prepare(
-        'SELECT COUNT(*) AS n FROM link_shares WHERE user_id = ?1 AND day = ?2',
-      )
-        .bind(user.id, today)
-        .first();
-      if (Number(dayCount?.n || 0) >= LINK_DAILY_LIMIT) {
-        return fail('今天分享的链接太多啦，明天再来吧', 429);
-      }
-      await env.DB.prepare(
-        'INSERT INTO link_shares (id, user_id, day, url, created_at) VALUES (?1,?2,?3,?4,?5)',
-      )
-        .bind('ls_' + randomHex(8), user.id, today, sharedUrl, new Date().toISOString())
-        .run();
-
-      const parsed = await fetchSharedLink(sharedUrl);
-      linkSystem = parsed.ok
-        ? `[系统提示：用户给你分享了一个网页。标题是：《${parsed.title}》，部分正文如下：${parsed.text}。请根据内容以角色口吻讨论，如果太长没看完就吐槽一下。]`
-        : '[系统提示：用户发了链接但你打不开，请用微信口吻让他直接讲给你听。]';
-    }
 
     const phoneChatId = characterId ? chatIdOf(user.id, characterId, 'phone') : '';
     let phoneHistory: any[] = [];
@@ -994,6 +1014,7 @@ async function handleChat(request: Request, env: any, ctx?: any) {
       ...systemMessages,
       ...(summaryContent ? [{ role: 'system', content: summaryContent }] : []),
       ...(memorySystem ? [{ role: 'system', content: memorySystem }] : []),
+      ...(linkSystem ? [{ role: 'system', content: linkSystem }] : []),
       ...dialogMessages,
     ];
   }

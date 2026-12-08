@@ -20,6 +20,7 @@ import {
   X,
   ImagePlus,
   Smartphone,
+  Link2 as LinkIcon,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { characterApi, extractErrorMessage } from '@client/src/api/index';
@@ -42,6 +43,25 @@ import { Keyboard } from '@capacitor/keyboard';
 import { getCurrentApiConfig } from '@client/src/utils/api-config';
 
 const MODE_COST: Record<'basic' | 'thinking', number> = { basic: 2, thinking: 3 };
+
+// 分享链接消息：[分享了一个链接：https://...]
+const LINK_MSG_PATTERN = /^\[分享了一个链接：(https?:\/\/[^\]]+)\]$/;
+const getLinkUrl = (content: string): string => LINK_MSG_PATTERN.exec(content)?.[1] || '';
+
+const LinkCard: React.FC<{ url: string }> = ({ url }) => (
+  <div className="max-w-[80%] overflow-hidden rounded-2xl rounded-tr-md bg-white">
+    <div className="flex items-center gap-2 px-3 py-3">
+      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-[#eef4ff] text-[15px] text-[#4a90e2]">
+        🔗
+      </span>
+      <div className="min-w-0">
+        <p className="truncate text-[13px] text-gray-900">{url}</p>
+        <p className="text-[11px] text-gray-400">链接</p>
+      </div>
+    </div>
+    <div className="border-t border-gray-100 px-3 py-1 text-[11px] text-gray-400">网页链接</div>
+  </div>
+);
 
 const DEFAULT_FROM = 'hsl(0, 0%, 50%)';
 const DEFAULT_TO = 'hsl(0, 0%, 25%)';
@@ -234,6 +254,9 @@ const ChatPage: React.FC = () => {
   const [showModePanel, setShowModePanel] = useState(false);
   // 输入框左侧「+」弹出的更多功能面板
   const [showActions, setShowActions] = useState(false);
+  // 分享链接
+  const [linkOpen, setLinkOpen] = useState(false);
+  const [linkText, setLinkText] = useState('');
   const [chatMode, setChatMode] = useState<'basic' | 'thinking'>(
     (localStorage.getItem('chat_mode') as 'basic' | 'thinking') || 'basic'
   );
@@ -942,8 +965,8 @@ const ChatPage: React.FC = () => {
     }
   };
 
-  const handleSend = async () => {
-    const content = inputValue.trim();
+  const handleSend = async (override?: string) => {
+    const content = (override ?? inputValue).trim();
     if (!content || isSending || !characterId) return;
 
     const cost = MODE_COST[chatMode];
@@ -1622,6 +1645,8 @@ const ChatPage: React.FC = () => {
                   {formatMessage(msg.content, 'action-text text-gray-400')}
                 </div>
               </div>
+            ) : getLinkUrl(msg.content) ? (
+              <LinkCard url={getLinkUrl(msg.content)} />
             ) : (
               <div
                 className="max-w-[80%] rounded-2xl rounded-tr-md px-[14px] py-[10px] text-white text-sm whitespace-pre-wrap select-none"
@@ -1864,7 +1889,7 @@ const ChatPage: React.FC = () => {
 
               <button
                 type="button"
-                onClick={handleSend}
+                onClick={() => void handleSend()}
                 disabled={isSending || !inputValue.trim()}
                 className="w-9 h-9 rounded-full btn-primary-gradient flex items-center justify-center text-white shrink-0 active:scale-95 transition-transform disabled:opacity-40 disabled:active:scale-100"
                 aria-label="发送"
@@ -2166,6 +2191,16 @@ const ChatPage: React.FC = () => {
                     toast.info('发送图片功能开发中，敬请期待');
                   },
                 },
+                {
+                  key: 'link',
+                  label: '文件',
+                  icon: LinkIcon,
+                  onClick: () => {
+                    setShowActions(false);
+                    setLinkText('');
+                    setLinkOpen(true);
+                  },
+                },
                 ...(user?.role === 'admin'
                   ? [
                       {
@@ -2193,6 +2228,43 @@ const ChatPage: React.FC = () => {
                 );
               })}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* 分享链接 */}
+      {linkOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-6">
+          <div className="w-full max-w-sm rounded-2xl bg-white p-5">
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-gray-900">分享链接</h3>
+              <button type="button" onClick={() => setLinkOpen(false)} aria-label="关闭">
+                <X className="h-5 w-5 text-gray-400" />
+              </button>
+            </div>
+            <textarea
+              value={linkText}
+              onChange={(e) => setLinkText(e.target.value.slice(0, 1000))}
+              rows={3}
+              placeholder="粘贴链接（小说、帖子等网页地址）"
+              className="w-full resize-none rounded-xl bg-gray-50 p-3 text-sm outline-none"
+            />
+            <p className="mt-2 text-[11px] text-gray-400">
+              每天最多分享 3 次，连续发同一个链接会被拦截。
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                const url = linkText.trim();
+                if (!/^https?:\/\//i.test(url)) return toast.error('请粘贴以 http 开头的链接');
+                setLinkOpen(false);
+                setLinkText('');
+                void handleSend(`[分享了一个链接：${url}]`);
+              }}
+              className="mt-3 w-full rounded-xl bg-black py-3 text-sm font-medium text-white"
+            >
+              发送
+            </button>
           </div>
         </div>
       )}
