@@ -996,40 +996,47 @@ export default function PhoneChatPage() {
       </div>
 
       {/* 输入栏 */}
-      <div className="flex items-center gap-2 border-t border-black/5 bg-[#f7f7f7] px-2 py-2">
-        <button
-          type="button"
-          onClick={() => setShowActions((v) => !v)}
-          disabled={limitReached}
-          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-gray-300 text-gray-700 disabled:opacity-40"
-          aria-label="更多"
-        >
-          <Plus className="h-5 w-5" />
-        </button>
-        <input
-          ref={inputRef}
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          onFocus={() => scrollToBottom()}
-          disabled={limitReached}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              void sendMessage(input);
-            }
-          }}
-          placeholder={limitReached ? '今日已达 500 条上限，明天再来' : '自由输入...'}
-          className="min-w-0 flex-1 rounded-md bg-white px-3 py-2 text-sm text-gray-900 outline-none disabled:bg-gray-100 disabled:text-gray-400"
-        />
-        <button
-          type="button"
-          onClick={() => void sendMessage(input)}
-          disabled={sending || limitReached || !input.trim()}
-          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#07c160] text-white disabled:opacity-40"
-          aria-label="发送"
-        >
-          <Send className="h-4 w-4" />
-        </button>
+      <div className="flex w-full min-w-0 items-center gap-2 border-t border-black/5 bg-[#f7f7f7] px-2 py-2">
+        <div className="shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowActions((v) => !v)}
+            disabled={limitReached}
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-gray-300 text-gray-700 disabled:opacity-40"
+            aria-label="更多"
+          >
+            <Plus className="h-5 w-5" />
+          </button>
+        </div>
+        <div className="min-w-0 flex-1">
+          <input
+            ref={inputRef}
+            type="text"
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onFocus={() => scrollToBottom()}
+            disabled={limitReached}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                void sendMessage(input);
+              }
+            }}
+            placeholder={limitReached ? '今日已达 500 条上限，明天再来' : '自由输入...'}
+            className="block w-full rounded-md bg-white px-3 py-2 text-sm text-gray-900 outline-none disabled:bg-gray-100 disabled:text-gray-400"
+          />
+        </div>
+        <div className="shrink-0">
+          <button
+            type="button"
+            onClick={() => void sendMessage(input)}
+            disabled={sending || limitReached || !input.trim()}
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#07c160] text-white disabled:opacity-40"
+            aria-label="发送"
+          >
+            <Send className="h-4 w-4" />
+          </button>
+        </div>
       </div>
 
       {/* 更多功能 */}
