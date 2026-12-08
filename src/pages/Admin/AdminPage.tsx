@@ -150,6 +150,14 @@ const NOTICE_KIND_LABELS: Record<NoticeKind, string> = {
   activity: '活动',
 };
 
+/** 移动端软键盘弹起后，把聚焦的输入框滚到屏幕中间，避免被键盘遮挡 */
+const scrollFieldIntoView = (e: React.FocusEvent<HTMLElement>) => {
+  const target = e.target as HTMLElement;
+  window.setTimeout(() => {
+    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, 300);
+};
+
 const AdminPage: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
@@ -3421,7 +3429,7 @@ const AdminPage: React.FC = () => {
     return (
     <>
       {renderHeader('API 设置')}
-      <div className="flex-1 overflow-y-auto p-4 space-y-4">
+      <div className="min-h-[100dvh] overflow-y-auto p-4 pb-20 space-y-4">
         {renderApiGroup('basic', '普通模式', '日常细腻对话')}
         {renderApiGroup('super', '超级模式', '成人向内容对话')}
         {renderApiGroup('phone', '手机模式', '微信式短消息聊天')}
@@ -3437,16 +3445,17 @@ const AdminPage: React.FC = () => {
           <div className="space-y-3">
             <div className="space-y-1.5">
               <label className="text-sm text-foreground font-medium">配置名称</label>
-              <Input value={configName} onChange={(e) => setConfigName(e.target.value)} placeholder="如：Claude写文" className="h-10 bg-white" />
+              <Input onFocus={scrollFieldIntoView} value={configName} onChange={(e) => setConfigName(e.target.value)} placeholder="如：Claude写文" className="h-10 bg-white" />
             </div>
             <div className="space-y-1.5">
               <label className="text-sm text-foreground font-medium">接口地址</label>
-              <Input value={apiUrl} onChange={(e) => setApiUrl(e.target.value)} placeholder="https://api.example.com/v1" className="h-10 bg-white" />
+              <Input onFocus={scrollFieldIntoView} value={apiUrl} onChange={(e) => setApiUrl(e.target.value)} placeholder="https://api.example.com/v1" className="h-10 bg-white" />
             </div>
             <div className="space-y-1.5">
               <label className="text-sm text-foreground font-medium">API Key</label>
               <div className="relative">
                 <Input
+                  onFocus={scrollFieldIntoView}
                   type={showApiKey ? 'text' : 'password'}
                   value={apiKey}
                   onChange={(e) => setApiKey(e.target.value)}
@@ -3464,16 +3473,16 @@ const AdminPage: React.FC = () => {
             </div>
             <div className="space-y-1.5">
               <label className="text-sm text-foreground font-medium">模型名</label>
-              <Input value={apiModel} onChange={(e) => setApiModel(e.target.value)} placeholder="gpt-4o-mini" className="h-10 bg-white" />
+              <Input onFocus={scrollFieldIntoView} value={apiModel} onChange={(e) => setApiModel(e.target.value)} placeholder="gpt-4o-mini" className="h-10 bg-white" />
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <label className="text-sm text-foreground font-medium">温度</label>
-                <Input type="number" step="0.1" min="0" max="2" value={apiTemp} onChange={(e) => setApiTemp(e.target.value)} className="h-10 bg-white" />
+                <Input onFocus={scrollFieldIntoView} type="number" step="0.1" min="0" max="2" value={apiTemp} onChange={(e) => setApiTemp(e.target.value)} className="h-10 bg-white" />
               </div>
               <div className="space-y-1.5">
                 <label className="text-sm text-foreground font-medium">最大 Token</label>
-                <Input type="number" value={apiMaxToken} onChange={(e) => setApiMaxToken(e.target.value)} className="h-10 bg-white" />
+                <Input onFocus={scrollFieldIntoView} type="number" value={apiMaxToken} onChange={(e) => setApiMaxToken(e.target.value)} className="h-10 bg-white" />
               </div>
             </div>
             <button
@@ -3903,7 +3912,11 @@ const AdminPage: React.FC = () => {
   );
 
   return (
-    <div className="w-full h-full bg-background dark:bg-gray-900 flex flex-col overflow-hidden">
+    <div
+      className={`w-full bg-background dark:bg-gray-900 flex flex-col ${
+        currentView === 'api' ? 'min-h-[100dvh]' : 'h-full overflow-hidden'
+      }`}
+    >
       {currentView === 'home' && renderHome()}
       {currentView === 'stats' && renderStats()}
       {currentView === 'users' && renderUsers()}
