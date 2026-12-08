@@ -328,23 +328,24 @@ export default function PhoneChatPage() {
     setInput('');
     scrollToBottom();
     try {
-      const reply = await callApi(toReadable(content));
-      const finalList = await revealReplies(reply, withUser);
-      // 转账：角色收款后补一条收款记录
-      let toSave = finalList;
+      // 转账：角色马上收到钱，先出一条「已收款」卡片，再等文字回复
+      let base = withUser;
       if (kind === 'transfer') {
-        await delay(500);
-        const notice: PhoneMessage = {
-          id: `pm-${Date.now()}-notice`,
+        const amount = parseTransfer(content)?.amount || '0.00';
+        await delay(600);
+        const receipt: PhoneMessage = {
+          id: `pm-${Date.now()}-receipt`,
           role: 'assistant',
-          content: `${NOTICE_PREFIX}「${character?.name || '对方'}」已收款`,
-          createdAt: nowIso(),
+          content: `${TRANSFER_PREFIX}${amount}|`,
+          createdAt: new Date(Date.now() + 1000).toISOString(),
         };
-        toSave = [...finalList, notice];
-        setMessages(toSave);
+        base = [...withUser, receipt];
+        setMessages(base);
         scrollToBottom();
       }
-      await saveMessages(toSave);
+      const reply = await callApi(toReadable(content));
+      const finalList = await revealReplies(reply, base);
+      await saveMessages(finalList);
       void refreshUser();
     } catch (err) {
       const message = err instanceof Error ? err.message : '发送失败';
@@ -476,29 +477,28 @@ export default function PhoneChatPage() {
                   )}
 
                   {transfer ? (
-                    <div
-                      className="w-[238px] overflow-hidden rounded-[6px]"
-                      style={{ backgroundColor: '#f5c391' }}
-                    >
-                      <div className="flex items-center gap-3 px-3.5 pb-1 pt-3.5">
-                        <div
-                          className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border-[3px]"
-                          style={{ borderColor: '#f0a45a', color: '#f0a45a' }}
-                        >
-                          <Check className="h-7 w-7" strokeWidth={3} />
+                    <div className="relative w-[240px]">
+                      <div
+                        className={`absolute top-[22px] z-0 h-3 w-3 rotate-45 bg-[#f6c79c] ${
+                          m.role === 'user' ? '-right-1' : '-left-1'
+                        }`}
+                      />
+                      <div className="relative z-10 overflow-hidden rounded-[6px] bg-[#f6c79c] px-4 pb-2 pt-4">
+                        <div className="flex items-center gap-3">
+                          <div className="flex h-[52px] w-[52px] shrink-0 items-center justify-center rounded-full border-[3px] border-white/85 text-white/85">
+                            <Check className="h-7 w-7" strokeWidth={3} />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-[17px] leading-6 text-white">¥{transfer.amount}</p>
+                            <p className="text-[15px] leading-5 text-white/85">
+                              {m.role === 'user' ? '已被接收' : '已收款'}
+                            </p>
+                          </div>
                         </div>
-                        <div className="min-w-0 flex-1">
-                          <p className="text-[17px] font-normal leading-6 text-[#4a4a4a]">
-                            ¥{transfer.amount}
-                          </p>
-                          <p className="text-[15px] leading-5 text-[#8a8a8a]">
-                            {m.role === 'user' ? '已被接收' : '已收款'}
-                          </p>
-                        </div>
+                        <p className="mt-3 truncate text-[12px] text-white/60">
+                          转账{transfer.note ? ` · ${transfer.note}` : ''}
+                        </p>
                       </div>
-                      <p className="truncate px-3.5 pb-2 pt-2 text-[12px] text-[#9a9a9a]">
-                        转账{transfer.note ? ` · ${transfer.note}` : ''}
-                      </p>
                     </div>
                   ) : file ? (
                     <div className="w-[210px] overflow-hidden rounded-lg bg-white">
