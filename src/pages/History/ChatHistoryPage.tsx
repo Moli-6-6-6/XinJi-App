@@ -65,7 +65,7 @@ const readHistory = (): ChatItem[] => {
         id: String(chat.id ?? chat.characterId ?? index),
         characterId: String(chat.characterId ?? ''),
         characterName: chat.characterName || '',
-        lastMessage: chat.lastMessage || '',
+        lastMessage: readablePreview(chat.lastMessage || ''),
         updatedAt: chat.updatedAt ?? 0,
         portraitUrl: chat.portraitUrl || '',
         gradientFrom: chat.gradientFrom || '',
@@ -77,6 +77,17 @@ const readHistory = (): ChatItem[] => {
   }
 };
 
+/** 把消息里的标记转成中文预览，避免列表里出现 [[gift]]xxx 这种原始串 */
+const readablePreview = (raw: string): string =>
+  String(raw || '')
+    .replace(/^\[\[transfer\]\]([^|]*)\|?(.*)$/, (_s, amt, note) => `[转账] ¥${amt}${note ? `（${note}）` : ''}`)
+    .replace(/^\[\[gift\]\][^|]*\|?(\d+)$/, (_s, amt) => `[转账] ¥${amt}`)
+    .replace(/^\[\[receive\]\](\d+)$/, (_s, amt) => `[收款] ¥${amt}`)
+    .replace(/^\[\[link\]\](.*)$/, (_s, url) => `[链接] ${url}`)
+    .replace(/^\[\[file\]\]([^|]*)\|?(.*)$/, (_s, name, size) => (size === '链接' ? `[链接] ${name}` : `[文件] ${name}`))
+    .replace(/^\[\[notice\]\](.*)$/, (_s, text) => text)
+    .replace(/\|\|/g, ' ');
+
 const loadChats = async (channel: 'chat' | 'phone' = 'chat'): Promise<ChatItem[]> => {
   try {
     const res = await fetch(`/api/chats?channel=${channel}`, { credentials: 'same-origin' });
@@ -86,7 +97,7 @@ const loadChats = async (channel: 'chat' | 'phone' = 'chat'): Promise<ChatItem[]
       id: String(c.id),
       characterId: String(c.characterId || ''),
       characterName: c.characterName || '',
-      lastMessage: c.lastMessage || '',
+      lastMessage: readablePreview(c.lastMessage || ''),
       updatedAt: c.updatedAt || '',
       portraitUrl: c.portraitUrl || '',
       gradientFrom: c.gradientFrom || '',

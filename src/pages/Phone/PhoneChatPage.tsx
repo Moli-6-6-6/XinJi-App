@@ -399,8 +399,9 @@ export default function PhoneChatPage() {
 
   /** 把 AI 返回的整段文字按 || 拆成多条，逐条 800ms 弹出 */
   const revealReplies = async (raw: string, base: PhoneMessage[]) => {
+    // 模型有时用换行代替 ||，这里两种都认，避免一条气泡里塞三句话
     const parts = raw
-      .split('||')
+      .split(/\|\||\r?\n+/)
       .map((s) => s.trim())
       .filter(Boolean)
       .slice(0, 4);
@@ -482,29 +483,32 @@ export default function PhoneChatPage() {
     markActive();
     scrollToBottom();
     try {
-      // 转账：角色马上收到钱，先出一条「已收款」卡片，再等文字回复
-      let base = withUser;
+      const base = withUser;
+      const { reply, gift } = await callApi(toReadable(content));
+      let finalList = await revealReplies(reply, base);
+
+      // 角色收款卡片放在回复之后，稍微延迟一下，别一转账就秒收
       if (kind === 'transfer') {
         const amount = parseTransfer(content)?.amount || '0.00';
-        await delay(600);
+        await delay(1200);
         const receipt: PhoneMessage = {
           id: `pm-${Date.now()}-receipt`,
           role: 'assistant',
           content: `${TRANSFER_PREFIX}${amount}|`,
-          createdAt: new Date(Date.now() + 1000).toISOString(),
+          createdAt: new Date(Date.now() + 2000).toISOString(),
         };
-        base = [...withUser, receipt];
-        setMessages(base);
+        finalList = [...finalList, receipt];
+        setMessages(finalList);
         scrollToBottom();
       }
-      const { reply, gift } = await callApi(toReadable(content));
-      let finalList = await revealReplies(reply, base);
+
       if (gift) {
+        await delay(600);
         const giftMsg: PhoneMessage = {
           id: `pm-${Date.now()}-gift`,
           role: 'assistant',
           content: `${GIFT_PREFIX}${gift.id}|${gift.amount}`,
-          createdAt: new Date(Date.now() + 1500).toISOString(),
+          createdAt: new Date(Date.now() + 3000).toISOString(),
         };
         finalList = [...finalList, giftMsg];
         setMessages(finalList);
@@ -520,7 +524,12 @@ export default function PhoneChatPage() {
         setDailyLimitOpen(true);
         return;
       }
-      const message = err instanceof Error ? err.message : '发送失败';
+      const rawMessage = err instanceof Error ? err.message : '发送失败';
+      const message = /Failed to fetch|NetworkError|Load failed|fetch failed/i.test(rawMessage)
+        ? '网络不太稳定，请检查网络后重试'
+        : /timeout|超时/i.test(rawMessage)
+          ? '请求超时，请稍后再试'
+          : rawMessage;
       console.error('[phone chat]', err);
       setTyping(false);
       const errMsg: PhoneMessage = {

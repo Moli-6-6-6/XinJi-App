@@ -604,10 +604,13 @@ function detectGiftTrigger(text: string, isTransfer: boolean): string {
   return '';
 }
 
-/** 60 以下占 80%，61~120 占 20% */
+/** 金额分布：10~20 占 70%，20~30 占 15%，30~50 占 10%，50~100 占 5% */
 function randomGiftAmount(): number {
-  if (Math.random() < 0.8) return 1 + Math.floor(Math.random() * 60);
-  return 61 + Math.floor(Math.random() * 60);
+  const r = Math.random();
+  if (r < 0.7) return 10 + Math.floor(Math.random() * 11);
+  if (r < 0.85) return 20 + Math.floor(Math.random() * 11);
+  if (r < 0.95) return 30 + Math.floor(Math.random() * 21);
+  return 50 + Math.floor(Math.random() * 51);
 }
 
 /** 触发判定：返回新建的待领取礼物；不触发返回 null */
@@ -643,25 +646,17 @@ async function maybeCreateCoinGift(
       if (elapsed < GIFT_COOLDOWN_MS) return null;
     }
 
-    // 这个角色是否拿过「首次必中」：拿过就不再必中
-    const charGift: any = await env.DB.prepare(
-      'SELECT id FROM coin_gifts WHERE user_id = ?1 AND character_id = ?2 AND guaranteed = 1 LIMIT 1',
-    )
-      .bind(user.id, characterId)
-      .first();
-    // 今天是否已经用过一次「必中」
-    const todayGuaranteed: any = await env.DB.prepare(
-      'SELECT id FROM coin_gifts WHERE user_id = ?1 AND day = ?2 AND guaranteed = 1 LIMIT 1',
-    )
-      .bind(user.id, day)
-      .first();
-
-    const guaranteed = !charGift && !todayGuaranteed;
-    let hit = guaranteed;
-    if (!guaranteed) {
-      const chance = trigger === 'transfer' ? 0.8 : trigger === 'ask' ? 0.5 : 0.45;
-      hit = Math.random() < chance;
+    // 只有「从来没给任何角色转过账」的用户，第一次转账才必中
+    let guaranteed = false;
+    if (trigger === 'transfer') {
+      const prevTransfer: any = await env.DB.prepare(
+        "SELECT 1 AS x FROM chat_messages WHERE chat_id LIKE ?1 AND content LIKE '[[transfer]]%' LIMIT 1",
+      )
+        .bind(`${user.id}__%`)
+        .first();
+      guaranteed = !prevTransfer;
     }
+    const hit = guaranteed ? true : Math.random() < 0.5;
     if (!hit) return null;
 
     const amount = randomGiftAmount();
@@ -841,11 +836,13 @@ function extractFirstUrl(text: string): string {
 function phoneReadableContent(content: string): string {
   return String(content || '')
     .replace(/^\[\[transfer\]\]([^|]*)\|?(.*)$/, (_s: string, amt: string, note: string) =>
-      `[转账 ${amt} 元${note ? `，备注：${note}` : ''}]`,
+      `[转账] ¥${amt}${note ? `（${note}）` : ''}`,
     )
-    .replace(/^\[\[link\]\](.*)$/, (_s: string, url: string) => `[用户分享的链接：${url}]`)
+    .replace(/^\[\[gift\]\][^|]*\|?(\d+)$/, (_s: string, amt: string) => `[转账] ¥${amt}`)
+    .replace(/^\[\[receive\]\](\d+)$/, (_s: string, amt: string) => `[收款] ¥${amt}`)
+    .replace(/^\[\[link\]\](.*)$/, (_s: string, url: string) => `[链接] ${url}`)
     .replace(/^\[\[file\]\]([^|]*)\|?(.*)$/, (_s: string, fname: string, size: string) =>
-      size === '链接' ? `[用户分享的链接：${fname}]` : `[发送了文件：${fname}]`,
+      size === '链接' ? `[链接] ${fname}` : `[文件] ${fname}`,
     )
     .replace(/^\[\[notice\]\](.*)$/, (_s: string, text: string) => text);
 }
@@ -1231,7 +1228,7 @@ async function handleChat(request: Request, env: any, ctx?: any) {
       '【手机模式规则】',
       `你是「${String(body?.characterName || '对方')}」，正在用手机和用户发微信。这是真人聊天，不是写小说，也不是客服问答。`,
       '1. 语感：极度口语化，多用短句和语气词（啊、呢、吧），可以用网络用语、省略主语、偶尔错别字。绝对不要像客服一样完整、礼貌、端着地回答。',
-      '2. 条数：每次回复必须包含 2~4 条短消息，必须用 || 分隔；总字数控制在 50~80 字。例如：在干嘛？||刚下班累死了||你呢。',
+      '2. 条数：每次回复必须包含 2~4 条短消息，必须用 || 分隔（不要用换行分行）；总字数控制在 50~80 字。例如：在干嘛？||刚下班累死了||你呢。',
       '3. 长度：每条不超过 25 字，宁可短、碎、跳，也不要长篇大论或总结。',
       '4. 情绪：如果用户只发表情包、敷衍（嗯/哦/随便/……），你必须连续追问或表达小情绪，例如：就这？||不想理我？||说话啊。',
       '5. 禁止：不要括号里的动作描写！不要旁白！不要心理独白！不要"作为AI"之类的自我说明。',
@@ -2778,11 +2775,14 @@ const EXPORT_COST = 500;
 function readableForExport(content: string): string {
   return String(content || '')
     .replace(/^\[\[transfer\]\]([^|]*)\|?(.*)$/, (_s: string, amt: string, note: string) =>
-      `[转账 ${amt} 元${note ? `，备注：${note}` : ''}]`,
+      `[转账] ¥${amt}${note ? `（${note}）` : ''}`,
     )
+    .replace(/^\[\[gift\]\][^|]*\|?(\d+)$/, (_s: string, amt: string) => `[转账] ¥${amt}`)
+    .replace(/^\[\[receive\]\](\d+)$/, (_s: string, amt: string) => `[收款] ¥${amt}`)
     .replace(/^\[\[file\]\]([^|]*)\|?(.*)$/, (_s: string, fname: string, extra: string) =>
-      `[文件：${fname}${extra ? ` (${extra})` : ''}]`,
+      `[文件] ${fname}${extra ? ` (${extra})` : ''}`,
     )
+    .replace(/^\[\[link\]\](.*)$/, (_s: string, url: string) => `[链接] ${url}`)
     .replace(/^\[\[notice\]\](.*)$/, (_s: string, text: string) => text);
 }
 
