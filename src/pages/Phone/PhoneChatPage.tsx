@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Plus, Send, X } from 'lucide-react';
+import { ArrowLeft, Plus, Send, X, MoreHorizontal, FileText } from 'lucide-react';
 import { toast } from 'sonner';
+import { Capacitor } from '@capacitor/core';
+import { Keyboard } from '@capacitor/keyboard';
 import { useAuth } from '@client/src/contexts/AuthContext';
 import type { Character } from '@shared/api.interface';
 
@@ -10,7 +12,7 @@ interface PhoneMessage {
   role: 'user' | 'assistant';
   content: string;
   createdAt: string;
-  kind?: 'text' | 'music' | 'post' | 'transfer';
+  kind?: 'text' | 'music' | 'post' | 'transfer' | 'file';
 }
 
 const nowIso = () => new Date().toISOString();
@@ -19,13 +21,10 @@ const nowIso = () => new Date().toISOString();
 const PHONE_USAGE_NOTE =
   '手机聊天和角色对话是两套独立的消息记录，互不影响；每条消息消耗 1 共鸣币。';
 
-// 连发气泡的间隔
 const BUBBLE_DELAY_MS = 800;
-// 超过这个间隔就显示时间戳
 const TIME_GAP_MS = 5 * 60 * 1000;
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-
 const pad2 = (n: number) => String(n).padStart(2, '0');
 
 function formatTimeLabel(iso: string): string {
@@ -40,6 +39,37 @@ function formatTimeLabel(iso: string): string {
   return `${date.getMonth() + 1}月${date.getDate()}日 ${hm}`;
 }
 
+const TRANSFER_PREFIX = '[[transfer]]';
+const FILE_PREFIX = '[[file]]';
+
+function parseTransfer(content: string): { amount: string; note: string } | null {
+  if (content.startsWith(TRANSFER_PREFIX)) {
+    const [amount, note] = content.slice(TRANSFER_PREFIX.length).split('|');
+    return { amount: amount || '0.00', note: note || '' };
+  }
+  // 兼容旧格式：「💰 转账 ¥1.00」
+  if (content.startsWith('💰 转账')) {
+    const legacy = content.match(/¥\s*([\d.]+)/);
+    if (legacy) return { amount: legacy[1], note: '' };
+  }
+  return null;
+}
+
+function parseFile(content: string): { name: string; size: string } | null {
+  if (!content.startsWith(FILE_PREFIX)) return null;
+  const [name, size] = content.slice(FILE_PREFIX.length).split('|');
+  return { name: name || '文件', size: size || '' };
+}
+
+/** 把带标记的消息转成模型能读的文字 */
+function toReadable(content: string): string {
+  const transfer = parseTransfer(content);
+  if (transfer) return `[转账 ${transfer.amount} 元${transfer.note ? `，备注：${transfer.note}` : ''}]`;
+  const file = parseFile(content);
+  if (file) return `[发送了文件：${file.name}]`;
+  return content;
+}
+
 export default function PhoneChatPage() {
   const { characterId } = useParams<{ characterId: string }>();
   const navigate = useNavigate();
@@ -52,13 +82,17 @@ export default function PhoneChatPage() {
   const [typing, setTyping] = useState(false);
   const [loading, setLoading] = useState(true);
   const [showActions, setShowActions] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [musicOpen, setMusicOpen] = useState(false);
   const [postOpen, setPostOpen] = useState(false);
   const [transferOpen, setTransferOpen] = useState(false);
   const [shareText, setShareText] = useState('');
   const [transferAmount, setTransferAmount] = useState('');
   const [transferNote, setTransferNote] = useState('');
+  const [kbHeight, setKbHeight] = useState(0);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
   const userRef = useRef(user);
   useEffect(() => {
     userRef.current = user;
@@ -71,15 +105,51 @@ export default function PhoneChatPage() {
     }, 60);
   };
 
+  // 键盘弹起时把输入栏顶上来（原生端 insetsHandling 已关闭，必须自己收）
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const onResize = () => {
+      setKbHeight(Math.max(0, window.innerHeight - vv.height - vv.offsetTop));
+    };
+    vv.addEventListener('resize', onResize);
+    vv.addEventListener('scroll', onResize);
+    onResize();
+    return () => {
+      vv.removeEventListener('resize', onResize);
+      vv.removeEventListener('scroll', onResize);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    let showHandle: { remove: () => void } | undefined;
+    let hideHandle: { remove: () => void } | undefined;
+    void (async () => {
+      try {
+        showHandle = await Keyboard.addListener('keyboardWillShow', (info) => {
+          const h = Number(info.keyboardHeight || 0);
+          if (h > 0) setKbHeight(h);
+          scrollToBottom();
+        });
+        hideHandle = await Keyboard.addListener('keyboardWillHide', () => setKbHeight(0));
+      } catch {
+        /* 插件不可用时用 visualViewport 的结果 */
+      }
+    })();
+    return () => {
+      showHandle?.remove();
+      hideHandle?.remove();
+    };
+  }, []);
+
   useEffect(() => {
     if (!characterId) return;
-    // 只在进入页面时加载一次：不能依赖 user，否则 refreshUser 会重新拉取并覆盖刚发的消息
     if (!userRef.current) {
       navigate('/login', { replace: true });
       return;
     }
-    // 手机模式暂只对管理员开放
-    if (userRef.current && userRef.current.role !== 'admin') {
+    if (userRef.current.role !== 'admin') {
       toast.error('手机模式暂未开放');
       navigate(-1);
       return;
@@ -172,7 +242,7 @@ export default function PhoneChatPage() {
         channel: 'phone',
         characterId,
         characterName: character?.name || '',
-        temperature: 0.9,
+        temperature: 1.0,
         max_tokens: 256,
         messages: [
           { role: 'system', content: buildPersona() },
@@ -255,7 +325,7 @@ export default function PhoneChatPage() {
     setInput('');
     scrollToBottom();
     try {
-      const reply = await callApi(content);
+      const reply = await callApi(toReadable(content));
       const finalList = await revealReplies(reply, withUser);
       await saveMessages(finalList);
       void refreshUser();
@@ -282,10 +352,10 @@ export default function PhoneChatPage() {
   const avatar = String(character?.portraitUrl || character?.imageUrl || '');
 
   return (
-    <div className="fixed inset-0 flex flex-col bg-[#ededed]">
+    <div className="fixed inset-0 flex flex-col bg-[#ededed]" style={{ paddingBottom: kbHeight }}>
       {/* 顶部栏 */}
       <header
-        className="z-20 flex items-center gap-2 border-b border-black/5 bg-[#ededed] px-3 pb-2"
+        className="relative z-20 flex items-center gap-2 border-b border-black/5 bg-[#ededed] px-3 pb-2"
         style={{ paddingTop: 'calc(var(--safe-top, 0px) + 10px)' }}
       >
         <button
@@ -302,11 +372,50 @@ export default function PhoneChatPage() {
         </div>
         <button
           type="button"
-          onClick={() => navigate(`/chat/${characterId}`)}
-          className="rounded-full px-2 py-1 text-xs text-gray-500"
+          aria-label="更多"
+          onClick={() => setMenuOpen((v) => !v)}
+          className="rounded-full p-1.5 text-gray-700"
         >
-          切回对话
+          <MoreHorizontal className="h-6 w-6" />
         </button>
+
+        {menuOpen && (
+          <>
+            <div className="fixed inset-0 z-40" onClick={() => setMenuOpen(false)} />
+            <div className="absolute right-3 top-full z-50 mt-1 w-40 overflow-hidden rounded-xl bg-white shadow-xl">
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  navigate(`/chat/${characterId}`);
+                }}
+                className="w-full px-4 py-3 text-left text-sm text-gray-700 active:bg-gray-50"
+              >
+                切回对话
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  setMenuOpen(false);
+                  if (sending) return;
+                  try {
+                    await fetch(`/api/chats/${encodeURIComponent(String(characterId))}?channel=phone`, {
+                      method: 'DELETE',
+                      credentials: 'same-origin',
+                    });
+                    setMessages([]);
+                    toast.success('聊天记录已清空');
+                  } catch {
+                    toast.error('清空失败');
+                  }
+                }}
+                className="w-full border-t border-gray-100 px-4 py-3 text-left text-sm text-red-500 active:bg-gray-50"
+              >
+                清空聊天记录
+              </button>
+            </div>
+          </>
+        )}
       </header>
 
       {/* 消息列表 */}
@@ -325,6 +434,8 @@ export default function PhoneChatPage() {
           const showTime =
             !prev ||
             new Date(m.createdAt).getTime() - new Date(prev.createdAt).getTime() > TIME_GAP_MS;
+          const transfer = parseTransfer(m.content);
+          const file = parseFile(m.content);
           return (
             <React.Fragment key={m.id}>
               {showTime && (
@@ -340,13 +451,46 @@ export default function PhoneChatPage() {
                     ) : null}
                   </div>
                 )}
-                <div
-                  className={`max-w-[72%] whitespace-pre-wrap break-words rounded-lg px-3 py-2 text-[15px] leading-6 ${
-                    m.role === 'user' ? 'bg-[#95ec69] text-gray-900' : 'bg-white text-gray-900'
-                  }`}
-                >
-                  {m.content}
-                </div>
+
+                {transfer ? (
+                  <div className="w-[210px] overflow-hidden rounded-lg">
+                    <div className="flex items-center gap-2 bg-[#fa9d3b] px-3 py-2.5 text-white">
+                      <div className="flex h-8 w-8 items-center justify-center rounded-full border-2 border-white/80 text-sm">
+                        ¥
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[13px] opacity-90">
+                          {m.role === 'user' ? `转账给${name}` : `${name}转账给你`}
+                        </p>
+                        <p className="text-base font-semibold">¥{transfer.amount}</p>
+                      </div>
+                    </div>
+                    <div className="bg-white px-3 py-1.5 text-[11px] text-gray-500">
+                      {transfer.note || '微信转账'}
+                    </div>
+                  </div>
+                ) : file ? (
+                  <div className="w-[210px] overflow-hidden rounded-lg bg-white">
+                    <div className="flex items-center gap-2 px-3 py-3">
+                      <FileText className="h-8 w-8 shrink-0 text-[#4a90e2]" />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-[13px] text-gray-900">{file.name}</p>
+                        <p className="text-[11px] text-gray-400">{file.size}</p>
+                      </div>
+                    </div>
+                    <div className="border-t border-gray-100 px-3 py-1 text-[11px] text-gray-400">
+                      文件
+                    </div>
+                  </div>
+                ) : (
+                  <div
+                    className={`max-w-[72%] whitespace-pre-wrap break-words rounded-lg px-3 py-2 text-[15px] leading-6 ${
+                      m.role === 'user' ? 'bg-[#95ec69] text-gray-900' : 'bg-white text-gray-900'
+                    }`}
+                  >
+                    {m.content}
+                  </div>
+                )}
               </div>
             </React.Fragment>
           );
@@ -361,10 +505,7 @@ export default function PhoneChatPage() {
       </div>
 
       {/* 输入栏 */}
-      <div
-        className="flex items-center gap-2 border-t border-black/5 bg-[#f7f7f7] px-2 py-2"
-        style={{ paddingBottom: 'calc(var(--safe-bottom, 0px) + 8px)' }}
-      >
+      <div className="flex items-center gap-2 border-t border-black/5 bg-[#f7f7f7] px-2 py-2">
         <button
           type="button"
           onClick={() => setShowActions((v) => !v)}
@@ -374,8 +515,10 @@ export default function PhoneChatPage() {
           <Plus className="h-5 w-5" />
         </button>
         <input
+          ref={inputRef}
           value={input}
           onChange={(e) => setInput(e.target.value)}
+          onFocus={() => scrollToBottom()}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
               e.preventDefault();
@@ -405,6 +548,7 @@ export default function PhoneChatPage() {
               { key: 'music', label: '音乐', emoji: '🎵', onClick: () => setMusicOpen(true) },
               { key: 'post', label: '帖子', emoji: '🔗', onClick: () => setPostOpen(true) },
               { key: 'transfer', label: '转账', emoji: '💰', onClick: () => setTransferOpen(true) },
+              { key: 'file', label: '文件', emoji: '📄', onClick: () => fileInputRef.current?.click() },
             ].map((item) => (
               <button
                 key={item.key}
@@ -426,6 +570,19 @@ export default function PhoneChatPage() {
           </div>
         </div>
       )}
+
+      <input
+        ref={fileInputRef}
+        type="file"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = '';
+          if (!f) return;
+          const size = f.size >= 1024 * 1024 ? `${(f.size / 1024 / 1024).toFixed(1)}MB` : `${Math.max(1, Math.round(f.size / 1024))}KB`;
+          void sendMessage(`${FILE_PREFIX}${f.name}|${size}`, 'file');
+        }}
+      />
 
       {/* 分享音乐 */}
       {musicOpen && (
@@ -529,7 +686,7 @@ export default function PhoneChatPage() {
                 const note = transferNote.trim();
                 setTransferAmount('');
                 setTransferNote('');
-                void sendMessage(`💰 转账 ¥${amount.toFixed(2)}${note ? `（${note}）` : ''}`, 'transfer');
+                void sendMessage(`${TRANSFER_PREFIX}${amount.toFixed(2)}|${note}`, 'transfer');
               }}
               className="w-full rounded-xl bg-[#07c160] py-3 text-sm font-medium text-white"
             >
