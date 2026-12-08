@@ -712,6 +712,17 @@ async function phoneTodayCount(env: any, userId: string, characterId: string): P
   return Number(row?.n || 0);
 }
 
+/** 生成参数：优先使用前端传值，空值走默认，最终强制限幅 */
+function resolveGenParams(body: any): { temperature: number; maxTokens: number } {
+  const isBlank = (v: any) => v === undefined || v === null || String(v).trim() === '';
+  const tempRaw = isBlank(body?.temperature) ? 0.7 : Number(body?.temperature);
+  const maxRaw = isBlank(body?.max_tokens) ? 1024 : Number(body?.max_tokens);
+  return {
+    temperature: Math.min(Math.max(Number.isFinite(tempRaw) ? tempRaw : 0.7, 0), 1.2),
+    maxTokens: Math.min(Math.max(Number.isFinite(maxRaw) ? maxRaw : 1024, 1), 2048),
+  };
+}
+
 // ---------- 注册 ----------
 async function handleRegister(request: Request, env: any) {
   const body: any = await request.json().catch(() => ({}));
@@ -1103,6 +1114,7 @@ async function handleChat(request: Request, env: any, ctx?: any) {
     };
   }
 
+  const genParams = resolveGenParams(body);
   const upstream = await fetch(base + '/chat/completions', {
     method: 'POST',
     headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
@@ -1112,8 +1124,8 @@ async function handleChat(request: Request, env: any, ctx?: any) {
       stream: true,
       // 全模型显式关闭思考，避免思考 token 占用正文额度导致回复过短。
       thinking: { type: 'disabled' },
-      temperature: Math.min(Math.max(Number(body?.temperature) || 0.7, 0), 1.2),
-      max_tokens: Math.min(Number(body?.max_tokens) || 2048, 4096),
+      temperature: genParams.temperature,
+      max_tokens: genParams.maxTokens,
       frequency_penalty: 0.2,
       presence_penalty: 0.2,
     }),
@@ -1292,6 +1304,7 @@ async function handlePhoneProactive(request: Request, env: any) {
     '禁止括号动作、旁白、心理独白，不要解释，只输出消息本身。',
   ].join('\n');
 
+  const genParams = resolveGenParams(body);
   const upstream = await fetch(base + '/chat/completions', {
     method: 'POST',
     headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
@@ -1306,8 +1319,8 @@ async function handlePhoneProactive(request: Request, env: any) {
       ],
       stream: false,
       thinking: { type: 'disabled' },
-      temperature: 1.0,
-      max_tokens: 200,
+      temperature: genParams.temperature,
+      max_tokens: genParams.maxTokens,
     }),
   }).catch(() => null);
 
