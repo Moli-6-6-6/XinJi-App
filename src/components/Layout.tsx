@@ -2,7 +2,7 @@ import { Outlet } from "react-router-dom";
 
 const Layout = () => {
   return (
-    <div className="w-screen h-screen">
+    <div className="w-full min-h-[100dvh]">
       <Outlet />
     </div>
   );

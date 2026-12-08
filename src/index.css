@@ -2,7 +2,7 @@
 @tailwind components;
 @tailwind utilities;
 
-html, body, #root {
+html, body {
   height: 100%;
   margin: 0;
   padding: 0;
@@ -10,6 +10,14 @@ html, body, #root {
   -webkit-font-smoothing: antialiased;
   background: hsl(0 0% 100%);
   color: hsl(222 47% 11%);
+}
+
+/* 根节点使用动态视口高度，避免软键盘弹起 / 长按时高度被写死导致布局塌陷 */
+#root {
+  height: 100%;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
 }
 
 /* 全面屏安全区适配：避免内容被挖孔屏 / 手势条遮挡
@@ -228,7 +236,15 @@ button {
 
 /* 移动端防误触 v2：全局禁止长按选中与系统菜单，输入框放行 */
 html,
-body,
+body {
+  -webkit-touch-callout: none !important;
+  -webkit-user-select: none !important;
+  user-select: none !important;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: pan-y;
+  overscroll-behavior-y: none;
+}
+
 #root,
 #root *:not(input):not(textarea):not([contenteditable='true']) {
   -webkit-touch-callout: none !important;
@@ -243,6 +259,12 @@ textarea,
   -webkit-touch-callout: default !important;
   -webkit-user-select: text !important;
   user-select: text !important;
+}
+
+/* iOS 聚焦输入框会自动放大页面，强制 16px 避免视口被撑开导致布局崩坏 */
+input,
+textarea {
+  font-size: 16px !important;
 }
 
 /* 角色卡片底部渐变遮罩：保证压在图片上的人名/简介清晰可读 */
