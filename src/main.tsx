@@ -37,14 +37,20 @@ const isEditable = (target: EventTarget | null): boolean => {
   return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable;
 };
 
-// 1. 禁止从源头开始选中文字（安卓浏览器靠这个才不弹工具条）
+const isChatBubble = (target: EventTarget | null): boolean => {
+  if (!(target instanceof Node)) return false;
+  const element = target instanceof Element ? target : target.parentElement;
+  return Boolean(element?.closest('.chat-bubble'));
+};
+
+// 1. 禁止从源头开始选中文字（安卓浏览器靠这个才不弹工具条），聊天气泡除外
 document.addEventListener('selectstart', (e) => {
-  if (!isEditable(e.target)) e.preventDefault();
+  if (!isEditable(e.target) && !isChatBubble(e.target)) e.preventDefault();
 }, true);
 
-// 2. 屏蔽长按/右键的原生菜单
+// 2. 屏蔽长按/右键的原生菜单，聊天气泡交给组件内的自定义菜单处理
 document.addEventListener('contextmenu', (e) => {
-  if (!isEditable(e.target)) e.preventDefault();
+  if (!isEditable(e.target) && !isChatBubble(e.target)) e.preventDefault();
 }, true);
 
 // 3. 屏蔽图片拖拽带出的菜单
@@ -52,9 +58,11 @@ document.addEventListener('dragstart', (e) => {
   if (!isEditable(e.target)) e.preventDefault();
 }, true);
 
-// 4. 万一已经被系统选中，立刻清空选区，浏览器工具条会自动收起
+// 4. 清空非输入框、非聊天气泡的意外选区，避免浏览器工具条导致页面崩坏
 document.addEventListener('selectionchange', () => {
   if (isEditable(document.activeElement)) return;
   const selection = window.getSelection();
-  if (selection && !selection.isCollapsed) selection.removeAllRanges();
+  if (!selection || selection.isCollapsed) return;
+  if (isChatBubble(selection.anchorNode) || isChatBubble(selection.focusNode)) return;
+  selection.removeAllRanges();
 });

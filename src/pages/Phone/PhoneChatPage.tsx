@@ -170,6 +170,16 @@ export default function PhoneChatPage() {
     }, 60);
   };
 
+  const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const cursorPosition = e.target.selectionStart;
+    setInput(e.target.value);
+    requestAnimationFrame(() => {
+      if (inputRef.current) {
+        inputRef.current.setSelectionRange(cursorPosition, cursorPosition);
+      }
+    });
+  };
+
   // 键盘弹起时把输入栏顶上来（原生端 insetsHandling 已关闭，必须自己收）
   useEffect(() => {
     const vv = window.visualViewport;
@@ -831,7 +841,7 @@ export default function PhoneChatPage() {
                 </div>
               ) : (
                 <div
-                  className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                  className={`chat-bubble select-text touch-auto [-webkit-touch-callout:default] flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
                   onTouchStart={() => startLongPress(m, i)}
                   onTouchEnd={cancelLongPress}
                   onTouchMove={cancelLongPress}
@@ -962,7 +972,7 @@ export default function PhoneChatPage() {
                     </div>
                   ) : (
                     <div
-                      className={`max-w-[72%] whitespace-pre-wrap break-words rounded-lg px-3 py-2 text-[15px] leading-6 ${
+                      className={`chat-bubble select-text touch-auto [-webkit-touch-callout:default] max-w-[72%] whitespace-pre-wrap break-words rounded-lg px-3 py-2 text-[15px] leading-6 ${
                         m.role === 'user' ? 'bg-[#95ec69] text-gray-900' : 'bg-white text-gray-900'
                       }`}
                     >
@@ -997,35 +1007,33 @@ export default function PhoneChatPage() {
 
       {/* 输入栏 */}
       <div className="flex w-full min-w-0 items-center gap-2 border-t border-black/5 bg-[#f7f7f7] px-2 py-2">
-        <div className="shrink-0">
+        <div className="pointer-events-none shrink-0">
           <button
             type="button"
             onClick={() => setShowActions((v) => !v)}
             disabled={limitReached}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-gray-300 text-gray-700 disabled:opacity-40"
+            className="pointer-events-auto flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-gray-300 text-gray-700 disabled:opacity-40"
             aria-label="更多"
           >
             <Plus className="h-5 w-5" />
           </button>
         </div>
-        <div className="min-w-0 flex-1">
-          <input
-            ref={inputRef}
-            type="text"
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onFocus={() => scrollToBottom()}
-            disabled={limitReached}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                void sendMessage(input);
-              }
-            }}
-            placeholder={limitReached ? '今日已达 500 条上限，明天再来' : '自由输入...'}
-            className="block w-full rounded-md bg-white px-3 py-2 text-sm text-gray-900 outline-none disabled:bg-gray-100 disabled:text-gray-400"
-          />
-        </div>
+        <input
+          ref={inputRef}
+          type="text"
+          value={input}
+          onChange={handleInputChange}
+          onFocus={() => scrollToBottom()}
+          disabled={limitReached}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              void sendMessage(input);
+            }
+          }}
+          className="flex-1 w-full min-w-0 bg-transparent p-0 m-0 h-[24px] leading-[24px] outline-none focus:ring-0 border-none text-base"
+          placeholder="自由输入..."
+        />
         <div className="shrink-0">
           <button
             type="button"

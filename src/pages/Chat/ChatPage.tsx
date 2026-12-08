@@ -1938,8 +1938,7 @@ const ChatPage: React.FC = () => {
               </div>
             ) : msg.role === 'assistant' ? (
               <div
-                className="relative max-w-[80%]"
-                style={{ WebkitTouchCallout: 'none', touchCallout: 'none' } as React.CSSProperties}
+                className="chat-bubble select-text touch-auto [-webkit-touch-callout:default] relative max-w-[80%]"
                 onTouchStart={(e) => handleBubbleTouchStart(msg.id, e)}
                 onTouchEnd={handleBubbleTouchEnd}
                 onTouchMove={handleBubbleTouchMove}
@@ -1948,7 +1947,7 @@ const ChatPage: React.FC = () => {
                 onMouseLeave={handleBubbleTouchEnd}
                 onContextMenu={(e) => e.preventDefault()}
               >
-                <div className="bg-white/95 backdrop-blur-sm rounded-2xl rounded-tl-md px-[14px] py-3 text-foreground text-sm whitespace-pre-wrap select-none" style={{ lineHeight: 1.6 }}>
+                <div className="bg-white/95 backdrop-blur-sm rounded-2xl rounded-tl-md px-[14px] py-3 text-foreground text-sm whitespace-pre-wrap" style={{ lineHeight: 1.6 }}>
                   {formatMessage(msg.content, 'action-text text-gray-400')}
                 </div>
               </div>
@@ -1956,8 +1955,8 @@ const ChatPage: React.FC = () => {
               <LinkCard url={getLinkUrl(msg.content)} />
             ) : (
               <div
-                className="max-w-[80%] rounded-2xl rounded-tr-md px-[14px] py-[10px] text-white text-sm whitespace-pre-wrap select-none"
-                style={{ background: 'rgba(55, 55, 55, 0.92)', backdropFilter: 'blur(8px)', lineHeight: 1.6, WebkitTouchCallout: 'none', touchCallout: 'none' } as React.CSSProperties}
+                className="chat-bubble select-text touch-auto [-webkit-touch-callout:default] max-w-[80%] rounded-2xl rounded-tr-md px-[14px] py-[10px] text-white text-sm whitespace-pre-wrap"
+                style={{ background: 'rgba(55, 55, 55, 0.92)', backdropFilter: 'blur(8px)', lineHeight: 1.6 } as React.CSSProperties}
                 onTouchStart={(e) => handleBubbleTouchStart(msg.id, e)}
                 onTouchEnd={handleBubbleTouchEnd}
                 onTouchMove={handleBubbleTouchMove}
