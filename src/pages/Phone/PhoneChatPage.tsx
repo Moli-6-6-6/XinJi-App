@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Plus, Send, X, MoreHorizontal, FileText } from 'lucide-react';
+import { ArrowLeft, Plus, Send, X, MoreHorizontal, FileText, Check } from 'lucide-react';
 import { toast } from 'sonner';
 import { Capacitor } from '@capacitor/core';
 import { Keyboard } from '@capacitor/keyboard';
@@ -453,21 +453,26 @@ export default function PhoneChatPage() {
                 )}
 
                 {transfer ? (
-                  <div className="w-[210px] overflow-hidden rounded-lg">
-                    <div className="flex items-center gap-2 bg-[#fa9d3b] px-3 py-2.5 text-white">
-                      <div className="flex h-8 w-8 items-center justify-center rounded-full border-2 border-white/80 text-sm">
-                        ¥
+                  <div
+                    className="w-[230px] overflow-hidden rounded-lg bg-[#f8c88a]"
+                    style={{ backgroundColor: 'rgba(250, 157, 59, 0.35)' }}
+                  >
+                    <div className="flex items-center gap-3 px-3 pt-3.5">
+                      <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-2 border-[#fa9d3b] text-[#fa9d3b]">
+                        <Check className="h-6 w-6" strokeWidth={3} />
                       </div>
                       <div className="min-w-0 flex-1">
-                        <p className="text-[13px] opacity-90">
-                          {m.role === 'user' ? `转账给${name}` : `${name}转账给你`}
+                        <p className="text-lg font-semibold leading-6 text-gray-800">
+                          ¥{transfer.amount}
                         </p>
-                        <p className="text-base font-semibold">¥{transfer.amount}</p>
+                        <p className="text-sm text-gray-600">
+                          {m.role === 'user' ? '已被接收' : '已收款'}
+                        </p>
                       </div>
                     </div>
-                    <div className="bg-white px-3 py-1.5 text-[11px] text-gray-500">
-                      {transfer.note || '微信转账'}
-                    </div>
+                    <p className="truncate px-3 pb-2 pt-3 text-xs text-gray-500">
+                      {transfer.note ? `转账 · ${transfer.note}` : '转账'}
+                    </p>
                   </div>
                 ) : file ? (
                   <div className="w-[210px] overflow-hidden rounded-lg bg-white">
