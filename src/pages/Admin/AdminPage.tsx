@@ -3429,7 +3429,7 @@ const AdminPage: React.FC = () => {
     return (
     <>
       {renderHeader('API 设置')}
-      <div className="min-h-[100dvh] overflow-y-auto p-4 pb-20 space-y-4">
+      <div className="min-h-[100dvh] overflow-y-auto p-4 pb-32 space-y-4">
         {renderApiGroup('basic', '普通模式', '日常细腻对话')}
         {renderApiGroup('super', '超级模式', '成人向内容对话')}
         {renderApiGroup('phone', '手机模式', '微信式短消息聊天')}
