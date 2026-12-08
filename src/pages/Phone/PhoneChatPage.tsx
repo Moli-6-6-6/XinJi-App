@@ -113,6 +113,7 @@ export default function PhoneChatPage() {
   const [exporting, setExporting] = useState(false);
   const [keyword, setKeyword] = useState('');
   const [bgKey, setBgKey] = useState('default');
+  const [customBg, setCustomBg] = useState('');
   // 长按消息后的操作菜单
   const [actionTarget, setActionTarget] = useState<{ message: PhoneMessage; index: number } | null>(null);
   const longPressTimer = useRef<number | null>(null);
@@ -402,6 +403,7 @@ export default function PhoneChatPage() {
     try {
       const saved = localStorage.getItem(`phone_bg_${characterId}`);
       if (saved) setBgKey(saved);
+      setCustomBg(localStorage.getItem('chat_bg_custom') || '');
     } catch {
       /* ignore */
     }
@@ -551,7 +553,12 @@ export default function PhoneChatPage() {
       className="fixed inset-0 flex flex-col"
       style={{
         paddingBottom: kbHeight,
-        backgroundColor: BG_PRESETS.find((b) => b.key === bgKey)?.color || '#ededed',
+        backgroundColor: customBg
+          ? '#000'
+          : BG_PRESETS.find((b) => b.key === bgKey)?.color || '#ededed',
+        backgroundImage: customBg ? `url(${customBg})` : undefined,
+        backgroundSize: 'cover',
+        backgroundPosition: 'center',
       }}
     >
       {/* 顶部栏 */}
@@ -559,7 +566,10 @@ export default function PhoneChatPage() {
         className="z-20 flex items-center gap-2 border-b border-black/5 px-3 pb-2"
         style={{
           paddingTop: 'calc(var(--safe-top, 0px) + 10px)',
-          backgroundColor: BG_PRESETS.find((b) => b.key === bgKey)?.color || '#ededed',
+          backgroundColor: customBg
+            ? 'rgba(237, 237, 237, 0.9)'
+            : BG_PRESETS.find((b) => b.key === bgKey)?.color || '#ededed',
+          backdropFilter: customBg ? 'blur(6px)' : undefined,
         }}
       >
         <button
