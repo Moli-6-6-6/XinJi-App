@@ -517,6 +517,80 @@ async function fetchSharedLink(url: string): Promise<{ ok: boolean; title: strin
 
 const LINK_DAILY_LIMIT = 3;
 
+// ---------- 深层记忆回溯：关键词提取 ----------
+const MEMORY_STOPWORDS = new Set([
+  '的', '了', '吗', '呢', '吧', '啊', '呀', '哦', '嗯', '是', '在', '有', '和', '就', '都', '也',
+  '很', '不', '要', '会', '说', '着', '过', '把', '被', '给', '让', '这', '那', '个', '我', '你',
+  '他', '她', '它', '们', '我们', '你们', '他们', '什么', '怎么', '为什么', '这个', '那个', '一个',
+  '就是', '不是', '可以', '自己', '现在', '今天', '昨天', '明天', '知道', '觉得', '没有', '已经',
+  '还是', '但是', '因为', '所以', '如果', '时候', '东西', '事情', '真的', '有点', '一下', '一起',
+  '一直', '这样', '那样', '感觉', '应该', '可能', '需要', '想要', '好的', '好的吧', '哈哈', '嗯嗯',
+]);
+
+const MEMORY_EDGE_CHARS = new Set(
+  '的了吗呢吧啊呀哦嗯是在有和就都也很不要会说着过把被给让这那个我你他她它们'.split(''),
+);
+
+/** 简单提取 2~4 字的关键词，够用即可 */
+function extractMemoryKeywords(text: string): string[] {
+  const cleaned = String(text || '').replace(/\[[^\]]*\]/g, ' ');
+  const segments = cleaned.match(/[\u4e00-\u9fa5]{2,}|[A-Za-z][A-Za-z0-9]{1,15}/g) || [];
+  const picked: string[] = [];
+  const push = (word: string) => {
+    if (!word || word.length < 2) return;
+    if (MEMORY_STOPWORDS.has(word)) return;
+    if (picked.includes(word)) return;
+    picked.push(word);
+  };
+  for (const seg of segments) {
+    if (picked.length >= 3) break;
+    if (/^[A-Za-z]/.test(seg)) {
+      push(seg.toLowerCase());
+      continue;
+    }
+    if (seg.length <= 4) push(seg);
+    else {
+      // 长句取两字片段，过滤掉带虚词边界的片段
+      for (let i = 0; i < seg.length - 1 && picked.length < 3; i++) {
+        const bigram = seg.slice(i, i + 2);
+        if (MEMORY_EDGE_CHARS.has(bigram[0]) || MEMORY_EDGE_CHARS.has(bigram[1])) continue;
+        push(bigram);
+      }
+    }
+  }
+  return picked.slice(0, 3);
+}
+
+/** 从主聊天里找 3 条相关的旧对话，失败就返回空数组 */
+async function searchDeepMemory(
+  env: any,
+  chatId: string,
+  keywords: string[],
+): Promise<any[]> {
+  if (!chatId || keywords.length === 0) return [];
+  try {
+    // 跳过最近 15 条，避免和正常上下文重复
+    const recent: any = await env.DB.prepare(
+      "SELECT created_at FROM chat_messages WHERE chat_id = ?1 AND role != 'system' ORDER BY created_at DESC, rowid DESC LIMIT 15",
+    )
+      .bind(chatId)
+      .all();
+    const rows: any[] = recent?.results || [];
+    if (rows.length < 15) return [];
+    const cutoff = String(rows[14].created_at || '');
+    if (!cutoff) return [];
+
+    const likeSql = keywords.map((_k, i) => `content LIKE ?${i + 3}`).join(' OR ');
+    const sql = `SELECT role, content, created_at FROM chat_messages WHERE chat_id = ?1 AND role != 'system' AND created_at < ?2 AND (${likeSql}) ORDER BY created_at DESC, rowid DESC LIMIT 3`;
+    const binds: any[] = [chatId, cutoff, ...keywords.map((k) => `%${k}%`)];
+    const found: any = await env.DB.prepare(sql).bind(...binds).all();
+    return found?.results || [];
+  } catch {
+    return [];
+  }
+}
+
+
 function extractFirstUrl(text: string): string {
   const match = String(text || '').match(/https?:\/\/[^\s"'）)】]+/i);
   return match ? match[0] : '';
@@ -812,6 +886,25 @@ async function handleChat(request: Request, env: any, ctx?: any) {
     .filter((m: any) => !dialogBoundary || !m.createdAt || m.createdAt >= dialogBoundary)
     .map((m: any) => ({ role: m.role, content: m.content }));
 
+  // 深层记忆回溯：只在命中时插入一条 system message，未命中时数组结构与原来完全一致
+  let memorySystem = '';
+  try {
+    if (characterId) {
+      const userText =
+        [...dialogMessages].reverse().find((m: any) => m.role === 'user')?.content || '';
+      const keywords = extractMemoryKeywords(userText);
+      const hits = await searchDeepMemory(env, chatIdOf(user.id, characterId), keywords);
+      if (hits.length) {
+        const detail = hits
+          .map((r: any) => `${r.role === 'user' ? '我' : 'TA'}：${String(r.content || '').slice(0, 120)}`)
+          .join('；');
+        memorySystem = `[系统深层回忆：用户提到了某事，让你回想起过去的细节：${detail}。请在回复中自然地体现出你依然记得这些事。]`;
+      }
+    }
+  } catch {
+    memorySystem = '';
+  }
+
   // 顺序固定：system 提示词 → 前情提要 → 完整历史，绝不做滑动窗口裁剪
   // 手机模式：主聊天摘要 + 手机规则 + 手机端最近 15 条 + 当前输入（只发一次请求）
   let trimmed: any[] = [];
@@ -890,6 +983,7 @@ async function handleChat(request: Request, env: any, ctx?: any) {
     trimmed = [
       ...(persona ? [{ role: 'system', content: persona }] : []),
       ...(summaryContent ? [{ role: 'system', content: summaryContent }] : []),
+      ...(memorySystem ? [{ role: 'system', content: memorySystem }] : []),
       { role: 'system', content: phoneRules },
       ...(linkSystem ? [{ role: 'system', content: linkSystem }] : []),
       ...phoneHistory.map((m: any) => ({ role: m.role, content: String(m.content || '') })),
@@ -899,6 +993,7 @@ async function handleChat(request: Request, env: any, ctx?: any) {
     trimmed = [
       ...systemMessages,
       ...(summaryContent ? [{ role: 'system', content: summaryContent }] : []),
+      ...(memorySystem ? [{ role: 'system', content: memorySystem }] : []),
       ...dialogMessages,
     ];
   }
