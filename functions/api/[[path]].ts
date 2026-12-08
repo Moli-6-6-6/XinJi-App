@@ -2487,6 +2487,49 @@ async function handleChatExport(env: any, user: any, characterId: string, channe
   });
 }
 
+// ---------- 付费导出：先扣费，再交给前端生成文件 ----------
+const EXPORT_PRICE: Record<string, number> = { json: 1000, txt: 1000, html: 1000, pdf: 2000 };
+
+async function handleExportDeduct(request: Request, env: any, user: any) {
+  const body: any = await request.json().catch(() => ({}));
+  const format = String(body?.format || '').toLowerCase();
+  const characterId = String(body?.characterId || '').trim();
+  const cost = EXPORT_PRICE[format];
+  if (!cost) return fail('不支持的导出格式', 400);
+
+  const balRow: any = await env.DB.prepare('SELECT coins FROM users WHERE id = ?1').bind(user.id).first();
+  const balance = Number(balRow?.coins || 0);
+  if (balance < cost) return json({ success: false, message: '余额不足' }, 200);
+
+  await env.DB.prepare('UPDATE users SET coins = coins - ?1 WHERE id = ?2').bind(cost, user.id).run();
+  await logCoins(env, user.id, -cost, balance - cost, 'export', `导出聊天记录（${format.toUpperCase()}）`);
+
+  // 先把这段对话取出来交给前端，再按隐私承诺从服务器删除
+  let messages: any[] = [];
+  if (characterId) {
+    const chatId = chatIdOf(user.id, characterId);
+    const rows: any = await env.DB.prepare(
+      "SELECT role, content, created_at FROM chat_messages WHERE chat_id = ?1 AND role != 'system' ORDER BY created_at ASC, rowid ASC",
+    )
+      .bind(chatId)
+      .all();
+    messages = (rows.results || []).map((r: any) => ({
+      role: r.role,
+      content: readableForExport(r.content),
+      createdAt: r.created_at,
+    }));
+    await env.DB.prepare('DELETE FROM chat_messages WHERE chat_id = ?1').bind(chatId).run();
+    await env.DB.prepare('DELETE FROM chats WHERE id = ?1').bind(chatId).run();
+    await env.DB.prepare(
+      'INSERT INTO chat_exports (user_id, chat_id, exported_at) VALUES (?1,?2,?3) ON CONFLICT(user_id, chat_id) DO UPDATE SET exported_at = excluded.exported_at',
+    )
+      .bind(user.id, chatId, new Date().toISOString())
+      .run();
+  }
+
+  return json({ success: true, cost, coins: balance - cost, messages });
+}
+
 async function handleChatDelete(env: any, user: any, characterId: string, channel = 'chat') {  const chatId = chatIdOf(user.id, characterId, channel);
   await env.DB.prepare('DELETE FROM chat_messages WHERE chat_id = ?1').bind(chatId).run();
   await env.DB.prepare('DELETE FROM chats WHERE id = ?1').bind(chatId).run();
@@ -4320,6 +4363,12 @@ export const onRequest = async (ctx: any): Promise<Response> => {
       const user = await getSessionUser(env, request);
       if (!user || user.role !== 'admin') return fail('无权限', 403);
       return await handleFeedDelete(env, user, decodeURIComponent(feedPost[1]));
+    }
+
+    if (path === '/export/deduct' && method === 'POST') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleExportDeduct(request, env, user);
     }
 
     if (path === '/chats' && method === 'GET') {      const user = await getSessionUser(env, request);

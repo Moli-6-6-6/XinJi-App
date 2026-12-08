@@ -43,6 +43,103 @@ import { Capacitor } from '@capacitor/core';
 import { Keyboard } from '@capacitor/keyboard';
 import { getCurrentApiConfig } from '@client/src/utils/api-config';
 
+type ExportFormat = 'json' | 'txt' | 'html' | 'pdf';
+const EXPORT_PRICES: Record<ExportFormat, number> = { json: 1000, txt: 1000, html: 1000, pdf: 2000 };
+
+const escapeHtml = (s: string): string =>
+  s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+interface ExportRow {
+  role: string;
+  content: string;
+  createdAt: string;
+}
+
+function buildChatHtml(rows: ExportRow[], charName: string, userName: string): string {
+  const bubbles = rows
+    .map((m) => {
+      const isUser = m.role === 'user';
+      const time = new Date(m.createdAt).toLocaleString();
+      return `<div class="row ${isUser ? 'right' : 'left'}">
+  <div class="name">${escapeHtml(isUser ? userName : charName)} · ${escapeHtml(time)}</div>
+  <div class="bubble ${isUser ? 'u' : 'a'}">${escapeHtml(m.content).replace(/\n/g, '<br/>')}</div>
+</div>`;
+    })
+    .join('\n');
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>${escapeHtml(charName)} 聊天记录</title>
+<style>
+  body{margin:0;padding:24px 16px;background:#f5f5f5;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+  h1{font-size:18px;text-align:center;color:#222;margin:0 0 20px}
+  .row{max-width:720px;margin:0 auto 14px}
+  .right{text-align:right}
+  .left{text-align:left}
+  .name{font-size:11px;color:#999;margin-bottom:4px}
+  .bubble{display:inline-block;max-width:78%;padding:10px 14px;border-radius:12px;font-size:14px;line-height:1.7;text-align:left;white-space:pre-wrap;word-break:break-word}
+  .u{background:#95ec69;color:#111}
+  .a{background:#fff;color:#222;box-shadow:0 1px 2px rgba(0,0,0,.05)}
+</style></head>
+<body><h1>${escapeHtml(charName)}</h1>${bubbles}</body></html>`;
+}
+
+async function buildChatPdf(rows: ExportRow[], charName: string, userName: string): Promise<Blob> {
+  const html2canvas = (await import('html2canvas')).default;
+  const { jsPDF } = await import('jspdf');
+  const doc = new jsPDF({ unit: 'pt', format: 'a4' });
+  const pageW = doc.internal.pageSize.getWidth();
+  const pageH = doc.internal.pageSize.getHeight();
+  const margin = 24;
+  const contentW = pageW - margin * 2;
+  let first = true;
+
+  // 分页截取：每次只渲染 12 条，避免长记录一次性撑爆 canvas
+  for (let i = 0; i < rows.length; i += 12) {
+    const chunk = rows.slice(i, i + 12);
+    const el = document.createElement('div');
+    el.style.cssText = `position:fixed;left:-10000px;top:0;width:${Math.round(contentW * 2)}px;background:#fff;padding:16px;box-sizing:border-box;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;`;
+    el.innerHTML =
+      (i === 0 ? `<h1 style="font-size:22px;text-align:center;margin:0 0 16px">${escapeHtml(charName)}</h1>` : '') +
+      chunk
+        .map((m) => {
+          const isUser = m.role === 'user';
+          return `<div style="margin:0 0 14px;text-align:${isUser ? 'right' : 'left'}">
+  <div style="font-size:11px;color:#999;margin-bottom:4px">${escapeHtml(isUser ? userName : charName)}</div>
+  <div style="display:inline-block;max-width:78%;padding:10px 14px;border-radius:12px;font-size:15px;line-height:1.7;text-align:left;white-space:pre-wrap;word-break:break-word;background:${isUser ? '#95ec69' : '#f2f2f2'};color:#111">${escapeHtml(m.content).replace(/\n/g, '<br/>')}</div>
+</div>`;
+        })
+        .join('');
+    document.body.appendChild(el);
+    const canvas = await html2canvas(el, { backgroundColor: '#ffffff', scale: 1 });
+    document.body.removeChild(el);
+
+    const ratio = contentW / canvas.width;
+    const imgH = canvas.height * ratio;
+    let offset = 0;
+    while (offset < imgH - 0.5) {
+      const sliceH = Math.min(pageH - margin * 2, imgH - offset);
+      const srcY = Math.round(offset / ratio);
+      const srcH = Math.max(1, Math.round(sliceH / ratio));
+      const slice = document.createElement('canvas');
+      slice.width = canvas.width;
+      slice.height = srcH;
+      const ctx = slice.getContext('2d');
+      if (!ctx) break;
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, slice.width, slice.height);
+      ctx.drawImage(canvas, 0, srcY, canvas.width, srcH, 0, 0, canvas.width, srcH);
+      if (!first) doc.addPage();
+      first = false;
+      doc.addImage(slice.toDataURL('image/jpeg', 0.92), 'JPEG', margin, margin, contentW, sliceH);
+      offset += sliceH;
+    }
+  }
+
+  if (first) doc.text('暂无聊天记录', margin, margin + 10);
+  return doc.output('blob');
+}
+
 const MODE_COST: Record<'basic' | 'thinking', number> = { basic: 2, thinking: 3 };
 
 // 分享链接消息：[分享了一个链接：https://...]
@@ -259,9 +356,10 @@ const ChatPage: React.FC = () => {
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkText, setLinkText] = useState('');
   // 导出聊天记录
-  const [exportOpen, setExportOpen] = useState(false);
+  const [exportStep, setExportStep] = useState<'format' | 'name' | null>(null);
   const [exporting, setExporting] = useState(false);
-  const [exportFormat, setExportFormat] = useState<'json' | 'st'>('st');
+  const [exportFormat, setExportFormat] = useState<ExportFormat>('json');
+  const [exportName, setExportName] = useState('心迹共鸣_导出记录');
   const [chatMode, setChatMode] = useState<'basic' | 'thinking'>(
     (localStorage.getItem('chat_mode') as 'basic' | 'thinking') || 'basic'
   );
@@ -970,63 +1068,72 @@ const ChatPage: React.FC = () => {
     }
   };
 
-  const handleExportChat = async () => {
+  const doExport = async () => {
     if (exporting) return;
+    const name = (exportName.trim() || '心迹共鸣_导出记录').replace(/[\\/:*?"<>|]/g, '_');
     setExporting(true);
     try {
-      const res = await fetch(`/api/chats/${encodeURIComponent(String(characterId))}/export`, {
+      const res = await fetch('/api/export/deduct', {
         method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
+        body: JSON.stringify({ format: exportFormat, characterId }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data?.message || '导出失败');
-      const rows: Array<{ role: string; content: string; createdAt: string }> = data.messages || [];
+      if (!data?.success) {
+        toast.error(data?.message || data?.error?.message || '导出失败');
+        return;
+      }
+
+      const rows: Array<{ role: string; content: string; createdAt: string }> =
+        Array.isArray(data.messages) && data.messages.length
+          ? data.messages
+          : messages.map((m) => ({ role: m.role, content: m.content, createdAt: m.createdAt }));
       const charName = character?.name || '角色';
       const userName = user?.nickname || '我';
+
       let blob: Blob;
-      let filename: string;
-      if (exportFormat === 'st') {
-        // SillyTavern / 酒馆 可直接导入的 JSONL：每条消息一行
-        const jsonl = rows
-          .map((m) =>
-            JSON.stringify({
-              name: m.role === 'user' ? userName : charName,
-              is_user: m.role === 'user',
-              is_system: false,
-              send_date: m.createdAt,
-              mes: m.content,
-              extra: {},
-            }),
-          )
-          .join('\n');
-        blob = new Blob([jsonl], { type: 'application/x-jsonlines;charset=utf-8' });
-        filename = `${charName}-${new Date().toISOString().slice(0, 10)}.jsonl`;
-      } else {
+      if (exportFormat === 'json') {
         const payload = {
           app: '心迹共鸣',
           version: 1,
           character: charName,
           characterId,
           exportedAt: new Date().toISOString(),
-          messageCount: data.count || 0,
+          messageCount: rows.length,
           messages: rows,
         };
-        blob = new Blob([JSON.stringify(payload, null, 2)], {
-          type: 'application/json;charset=utf-8',
+        blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+      } else if (exportFormat === 'txt') {
+        const text = rows
+          .map(
+            (m) =>
+              `${m.role === 'user' ? userName : charName}  ${new Date(m.createdAt).toLocaleString()}\n${m.content}`,
+          )
+          .join('\n\n');
+        blob = new Blob([`${charName} 聊天记录\n导出时间：${new Date().toLocaleString()}\n\n${text}`], {
+          type: 'text/plain;charset=utf-8',
         });
-        filename = `聊天记录-${charName}-${new Date().toISOString().slice(0, 10)}.json`;
+      } else if (exportFormat === 'html') {
+        blob = new Blob([buildChatHtml(rows, charName, userName)], { type: 'text/html;charset=utf-8' });
+      } else {
+        blob = await buildChatPdf(rows, charName, userName);
       }
+
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = filename;
+      a.download = `${name}.${exportFormat}`;
       document.body.appendChild(a);
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      setExportOpen(false);
+
+      setExportStep(null);
       void refreshUser();
-      toast.success(`已导出 ${data.count || 0} 条（扣除 ${data.cost || 500} 币）`);
+      window.setTimeout(() => {
+        toast.success('✅ 导出成功！若未弹出另存为窗口，文件通常保存在【手机文件管理/浏览器下载】目录中。');
+      }, 1500);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '导出失败');
     } finally {
@@ -2240,7 +2347,7 @@ const ChatPage: React.FC = () => {
             }}
           >
             <div className="w-10 h-1 rounded-full bg-white/20 mx-auto mb-5" />
-            <div className="flex gap-3">
+            <div className="grid grid-cols-4 gap-3">
               {[
                 {
                   key: 'mode',
@@ -2276,7 +2383,8 @@ const ChatPage: React.FC = () => {
                   icon: Download,
                   onClick: () => {
                     setShowActions(false);
-                    setExportOpen(true);
+                    setExportFormat('json');
+                    setExportStep('format');
                   },
                 },
                 ...(user?.role === 'admin'
@@ -2348,48 +2456,83 @@ const ChatPage: React.FC = () => {
       )}
 
       {/* 导出聊天记录 */}
-      {exportOpen && (
+      {/* 导出：选格式 */}
+      {exportStep === 'format' && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-6">
           <div className="w-full max-w-sm rounded-2xl bg-white p-5">
-            <h3 className="mb-3 text-center text-base font-bold text-gray-900">导出聊天记录</h3>
+            <h3 className="mb-1 text-center text-base font-bold text-gray-900">导出记忆</h3>
+            <p className="mb-4 text-center text-[11px] text-gray-400">选择导出格式</p>
 
-            <div className="mb-3 grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setExportFormat('st')}
-                className={`rounded-xl border px-3 py-2.5 text-left ${
-                  exportFormat === 'st' ? 'border-black bg-black text-white' : 'border-gray-200 text-gray-700'
-                }`}
-              >
-                <p className="text-xs font-semibold">酒馆 / SillyTavern</p>
-                <p className={`mt-0.5 text-[10px] ${exportFormat === 'st' ? 'text-white/70' : 'text-gray-400'}`}>
-                  可直接导入的 .jsonl
-                </p>
-              </button>
-              <button
-                type="button"
-                onClick={() => setExportFormat('json')}
-                className={`rounded-xl border px-3 py-2.5 text-left ${
-                  exportFormat === 'json' ? 'border-black bg-black text-white' : 'border-gray-200 text-gray-700'
-                }`}
-              >
-                <p className="text-xs font-semibold">通用 JSON</p>
-                <p className={`mt-0.5 text-[10px] ${exportFormat === 'json' ? 'text-white/70' : 'text-gray-400'}`}>
-                  带角色信息的 .json
-                </p>
-              </button>
+            <div className="space-y-2">
+              {(
+                [
+                  { key: 'json', label: 'JSON', desc: '结构化数据，方便导入其他软件' },
+                  { key: 'txt', label: 'TXT', desc: '纯文本，通用性最好' },
+                  { key: 'html', label: 'HTML', desc: '带气泡排版，可离线查看' },
+                  { key: 'pdf', label: 'PDF', desc: '图片化排版，适合保存/打印' },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => {
+                    setExportFormat(item.key);
+                    setExportStep('name');
+                  }}
+                  className="flex w-full items-center justify-between rounded-xl border border-gray-200 px-4 py-3 text-left active:bg-gray-50"
+                >
+                  <span>
+                    <span className="block text-sm font-semibold text-gray-900">{item.label}</span>
+                    <span className="block text-[11px] text-gray-400">{item.desc}</span>
+                  </span>
+                  <span className="shrink-0 text-xs font-medium text-red-500">
+                    {EXPORT_PRICES[item.key]} 币
+                  </span>
+                </button>
+              ))}
             </div>
 
-            <div className="space-y-2 rounded-xl bg-gray-50 p-3 text-xs leading-5 text-gray-600">
-              <p>· 每次导出消耗 <span className="font-semibold text-red-500">500 共鸣币</span></p>
-              <p>· 只会删除你和这个角色的<span className="font-semibold">聊天记录</span>，角色本身不会被删除</p>
-              <p>· 为保护隐私，导出成功后服务器会彻底删除这段对话</p>
-              <p>· 删除后无法恢复，请确认后再导出</p>
+            <button
+              type="button"
+              onClick={() => setExportStep(null)}
+              className="mt-4 w-full rounded-full bg-gray-100 py-3 text-sm font-medium text-gray-600 active:scale-[0.99]"
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 导出：填文件名并确认 */}
+      {exportStep === 'name' && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-6">
+          <div className="w-full max-w-sm rounded-2xl bg-white p-5">
+            <h3 className="mb-3 text-center text-base font-bold text-gray-900">
+              导出为 {exportFormat.toUpperCase()}
+            </h3>
+
+            <input
+              value={exportName}
+              onChange={(e) => setExportName(e.target.value.slice(0, 60))}
+              placeholder="心迹共鸣_导出记录"
+              className="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm outline-none focus:border-black"
+            />
+
+            <div className="mt-3 space-y-1.5 rounded-xl bg-gray-50 p-3 text-[11px] leading-5 text-gray-600">
+              <p>· 本次将扣除 <span className="font-semibold text-red-500">{EXPORT_PRICES[exportFormat]} 共鸣币</span>（先扣费后下载）</p>
+              <p>· 请在系统弹出的保存窗口中，选择您要存放的文件夹</p>
+              <p>· 只会删除你和这个角色的聊天记录，角色本身不会被删除</p>
+              {exportFormat === 'pdf' && (
+                <p className="font-medium text-amber-600">
+                  · PDF 渲染较长记录可能会卡顿，请耐心等待且勿关闭页面
+                </p>
+              )}
             </div>
+
             <div className="mt-4 flex gap-3">
               <button
                 type="button"
-                onClick={() => setExportOpen(false)}
+                onClick={() => setExportStep(null)}
                 className="h-11 flex-1 rounded-full bg-gray-100 text-sm font-medium text-gray-600 active:scale-[0.98]"
               >
                 取消
@@ -2397,10 +2540,10 @@ const ChatPage: React.FC = () => {
               <button
                 type="button"
                 disabled={exporting}
-                onClick={() => void handleExportChat()}
+                onClick={() => void doExport()}
                 className="h-11 flex-1 rounded-full bg-black text-sm font-medium text-white active:scale-[0.98] disabled:opacity-60"
               >
-                {exporting ? '导出中…' : '确认导出'}
+                {exporting ? '处理中…' : '确认保存'}
               </button>
             </div>
           </div>
