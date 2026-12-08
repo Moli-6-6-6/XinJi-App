@@ -147,10 +147,15 @@ const LINK_MSG_PATTERN = /^\[分享了一个链接：(https?:\/\/[^\]]+)\]$/;
 const getLinkUrl = (content: string): string => LINK_MSG_PATTERN.exec(content)?.[1] || '';
 
 const GIFT_MSG_PREFIX = '[[gift]]';
+const RECEIVE_MSG_PREFIX = '[[receive]]';
 const getGift = (content: string): { id: string; amount: number } | null => {
   if (!content.startsWith(GIFT_MSG_PREFIX)) return null;
   const [id, amount] = content.slice(GIFT_MSG_PREFIX.length).split('|');
   return id ? { id, amount: Number(amount) || 0 } : null;
+};
+const getReceive = (content: string): { amount: number } | null => {
+  if (!content.startsWith(RECEIVE_MSG_PREFIX)) return null;
+  return { amount: Number(content.slice(RECEIVE_MSG_PREFIX.length)) || 0 };
 };
 
 const LinkCard: React.FC<{ url: string }> = ({ url }) => (
@@ -1176,9 +1181,25 @@ const ChatPage: React.FC = () => {
         return;
       }
       setClaimedGiftIds((prev) => [...prev, gift.id]);
+      const amount = Number(data.amount || gift.amount);
       setClaimInfo({
-        amount: Number(data.amount || gift.amount),
+        amount,
         characterName: data.characterName || character?.name || '角色',
+      });
+      // 留一条收款记录
+      setMessages((prev) => {
+        const next: ChatMessage[] = [
+          ...prev,
+          {
+            id: `msg-${Date.now()}-receive`,
+            conversationId: characterId,
+            role: 'user',
+            content: `[[receive]]${amount}`,
+            createdAt: new Date().toISOString(),
+          },
+        ];
+        saveMessagesToStorage(characterId, next);
+        return next;
       });
       void refreshUser();
     } catch {
@@ -1876,9 +1897,9 @@ const ChatPage: React.FC = () => {
                 const gift = getGift(msg.content)!;
                 const claimed = claimedGiftIds.includes(gift.id);
                 return (
-                  <div className="w-[220px] overflow-hidden rounded-2xl bg-[#f6c79c] px-3 pb-2 pt-3">
+                  <div className="w-[196px] overflow-hidden rounded-2xl bg-[#f6c79c] px-3 pb-1.5 pt-3">
                     <div className="flex items-center gap-2.5">
-                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-[2.5px] border-white/85 text-[15px] text-white/85">
+                      <div className="flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-full border-[2.5px] border-white/85 text-[15px] text-white/85">
                         ¥
                       </div>
                       <div className="min-w-0 flex-1">
@@ -1886,17 +1907,35 @@ const ChatPage: React.FC = () => {
                         <p className="text-[13px] leading-4 text-white/85">角色转账</p>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      disabled={claimed || claimingGiftId === gift.id}
-                      onClick={() => void claimGift(gift)}
-                      className="mt-2 w-full rounded bg-white/85 py-1.5 text-[12px] font-medium text-[#8a5a2b] disabled:opacity-60"
-                    >
-                      {claimed ? '已领取' : claimingGiftId === gift.id ? '领取中…' : '领取'}
-                    </button>
+                    <div className="mt-1.5 flex items-center justify-between">
+                      <span className="text-[11px] text-white/60">转账</span>
+                      <button
+                        type="button"
+                        disabled={claimed || claimingGiftId === gift.id}
+                        onClick={() => void claimGift(gift)}
+                        className="rounded bg-white/85 px-2 py-0.5 text-[11px] font-medium text-[#8a5a2b] disabled:opacity-60"
+                      >
+                        {claimed ? '已领取' : claimingGiftId === gift.id ? '领取中…' : '领取'}
+                      </button>
+                    </div>
                   </div>
                 );
               })()
+            ) : getReceive(msg.content) ? (
+              <div className="w-[196px] overflow-hidden rounded-2xl bg-[#f6c79c] px-3 pb-1.5 pt-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-full border-[2.5px] border-white/85 text-[15px] text-white/85">
+                    ¥
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[15px] leading-5 text-white">
+                      ¥{getReceive(msg.content)!.amount}
+                    </p>
+                    <p className="text-[13px] leading-4 text-white/85">已收款</p>
+                  </div>
+                </div>
+                <p className="mt-2 text-[11px] text-white/60">转账</p>
+              </div>
             ) : msg.role === 'assistant' ? (
               <div
                 className="relative max-w-[80%]"

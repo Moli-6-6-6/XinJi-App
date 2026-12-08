@@ -47,6 +47,7 @@ const LINK_PREFIX = '[[link]]';
 const LINK_TEXT_PREFIX = '[用户分享的链接：';
 const NOTICE_PREFIX = '[[notice]]';
 const GIFT_PREFIX = '[[gift]]';
+const RECEIVE_PREFIX = '[[receive]]';
 
 function parseTransfer(content: string): { amount: string; note: string } | null {
   if (content.startsWith(TRANSFER_PREFIX)) {
@@ -86,6 +87,12 @@ function parseGift(content: string): { id: string; amount: number } | null {
   if (!content.startsWith(GIFT_PREFIX)) return null;
   const [id, amount] = content.slice(GIFT_PREFIX.length).split('|');
   return { id: id || '', amount: Number(amount) || 0 };
+}
+
+/** 用户领取后留下的收款记录：[receive]amount */
+function parseReceive(content: string): { amount: number } | null {
+  if (!content.startsWith(RECEIVE_PREFIX)) return null;
+  return { amount: Number(content.slice(RECEIVE_PREFIX.length)) || 0 };
 }
 
 // 聊天背景可选色
@@ -702,10 +709,24 @@ export default function PhoneChatPage() {
         return;
       }
       setClaimedIds((prev) => [...prev, gift.id]);
+      const amount = Number(data.amount || gift.amount);
       setClaimInfo({
-        amount: Number(data.amount || gift.amount),
+        amount,
         characterName: data.characterName || character?.name || '对方',
       });
+      // 领完之后在聊天气泡里留一条「已收款」记录
+      const receiveMsg: PhoneMessage = {
+        id: `pm-${Date.now()}-receive`,
+        role: 'user',
+        content: `${RECEIVE_PREFIX}${amount}`,
+        createdAt: new Date().toISOString(),
+      };
+      setMessages((prev) => {
+        const next = [...prev, receiveMsg];
+        void saveMessages(next);
+        return next;
+      });
+      scrollToBottom();
       void refreshUser();
     } catch {
       toast.error('领取失败，请稍后再试');
@@ -785,6 +806,7 @@ export default function PhoneChatPage() {
             new Date(m.createdAt).getTime() - new Date(prev.createdAt).getTime() > TIME_GAP_MS;
           const transfer = parseTransfer(m.content);
           const gift = parseGift(m.content);
+          const receive = parseReceive(m.content);
           const link = parseLink(m.content);
           const file = parseFile(m.content);
           return (
@@ -819,28 +841,50 @@ export default function PhoneChatPage() {
                   )}
 
                   {gift ? (
-                    <div className="w-[196px] overflow-hidden rounded-[6px] bg-[#f6c79c] px-3 pb-2 pt-3">
-                      <div className="flex items-center gap-2.5">
-                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-[2.5px] border-white/85 text-[15px] text-white/85">
-                          ¥
+                    <div className="relative w-[196px]">
+                      <div className="absolute -left-1 top-[18px] z-0 h-2.5 w-2.5 rotate-45 bg-[#f6c79c]" />
+                      <div className="relative z-10 overflow-hidden rounded-[6px] bg-[#f6c79c] px-3 pb-1.5 pt-3">
+                        <div className="flex items-center gap-2.5">
+                          <div className="flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-full border-[2.5px] border-white/85 text-[15px] text-white/85">
+                            ¥
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-[15px] leading-5 text-white">¥{gift.amount}</p>
+                            <p className="text-[13px] leading-4 text-white/85">角色转账</p>
+                          </div>
                         </div>
-                        <div className="min-w-0 flex-1">
-                          <p className="text-[15px] leading-5 text-white">¥{gift.amount}</p>
-                          <p className="text-[13px] leading-4 text-white/85">角色转账</p>
+                        <div className="mt-1.5 flex items-center justify-between">
+                          <span className="text-[11px] text-white/60">转账</span>
+                          <button
+                            type="button"
+                            disabled={claimedIds.includes(gift.id) || claimingId === gift.id}
+                            onClick={() => void claimGift(gift)}
+                            className="rounded bg-white/85 px-2 py-0.5 text-[11px] font-medium text-[#8a5a2b] disabled:opacity-60"
+                          >
+                            {claimedIds.includes(gift.id)
+                              ? '已领取'
+                              : claimingId === gift.id
+                                ? '领取中…'
+                                : '领取'}
+                          </button>
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        disabled={claimedIds.includes(gift.id) || claimingId === gift.id}
-                        onClick={() => void claimGift(gift)}
-                        className="mt-2 w-full rounded bg-white/85 py-1.5 text-[12px] font-medium text-[#8a5a2b] disabled:opacity-60"
-                      >
-                        {claimedIds.includes(gift.id)
-                          ? '已领取'
-                          : claimingId === gift.id
-                            ? '领取中…'
-                            : '领取'}
-                      </button>
+                    </div>
+                  ) : receive ? (
+                    <div className="relative w-[196px]">
+                      <div className="absolute -right-1 top-[18px] z-0 h-2.5 w-2.5 rotate-45 bg-[#f6c79c]" />
+                      <div className="relative z-10 overflow-hidden rounded-[6px] bg-[#f6c79c] px-3 pb-1.5 pt-3">
+                        <div className="flex items-center gap-2.5">
+                          <div className="flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-full border-[2.5px] border-white/85 text-[15px] text-white/85">
+                            ¥
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-[15px] leading-5 text-white">¥{receive.amount}</p>
+                            <p className="text-[13px] leading-4 text-white/85">已收款</p>
+                          </div>
+                        </div>
+                        <p className="mt-2 truncate text-[11px] text-white/60">转账</p>
+                      </div>
                     </div>
                   ) : transfer ? (
                     <div className="relative w-[196px]">
