@@ -261,6 +261,7 @@ const ChatPage: React.FC = () => {
   // 导出聊天记录
   const [exportOpen, setExportOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [exportFormat, setExportFormat] = useState<'json' | 'st'>('st');
   const [chatMode, setChatMode] = useState<'basic' | 'thinking'>(
     (localStorage.getItem('chat_mode') as 'basic' | 'thinking') || 'basic'
   );
@@ -979,22 +980,46 @@ const ChatPage: React.FC = () => {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.message || '导出失败');
-      const payload = {
-        app: '心迹共鸣',
-        version: 1,
-        character: character?.name || '',
-        characterId,
-        exportedAt: new Date().toISOString(),
-        messageCount: data.count || 0,
-        messages: data.messages || [],
-      };
-      const blob = new Blob([JSON.stringify(payload, null, 2)], {
-        type: 'application/json;charset=utf-8',
-      });
+      const rows: Array<{ role: string; content: string; createdAt: string }> = data.messages || [];
+      const charName = character?.name || '角色';
+      const userName = user?.nickname || '我';
+      let blob: Blob;
+      let filename: string;
+      if (exportFormat === 'st') {
+        // SillyTavern / 酒馆 可直接导入的 JSONL：每条消息一行
+        const jsonl = rows
+          .map((m) =>
+            JSON.stringify({
+              name: m.role === 'user' ? userName : charName,
+              is_user: m.role === 'user',
+              is_system: false,
+              send_date: m.createdAt,
+              mes: m.content,
+              extra: {},
+            }),
+          )
+          .join('\n');
+        blob = new Blob([jsonl], { type: 'application/x-jsonlines;charset=utf-8' });
+        filename = `${charName}-${new Date().toISOString().slice(0, 10)}.jsonl`;
+      } else {
+        const payload = {
+          app: '心迹共鸣',
+          version: 1,
+          character: charName,
+          characterId,
+          exportedAt: new Date().toISOString(),
+          messageCount: data.count || 0,
+          messages: rows,
+        };
+        blob = new Blob([JSON.stringify(payload, null, 2)], {
+          type: 'application/json;charset=utf-8',
+        });
+        filename = `聊天记录-${charName}-${new Date().toISOString().slice(0, 10)}.json`;
+      }
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `聊天记录-${character?.name || '角色'}-${new Date().toISOString().slice(0, 10)}.json`;
+      a.download = filename;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -2327,10 +2352,38 @@ const ChatPage: React.FC = () => {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-6">
           <div className="w-full max-w-sm rounded-2xl bg-white p-5">
             <h3 className="mb-3 text-center text-base font-bold text-gray-900">导出聊天记录</h3>
+
+            <div className="mb-3 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setExportFormat('st')}
+                className={`rounded-xl border px-3 py-2.5 text-left ${
+                  exportFormat === 'st' ? 'border-black bg-black text-white' : 'border-gray-200 text-gray-700'
+                }`}
+              >
+                <p className="text-xs font-semibold">酒馆 / SillyTavern</p>
+                <p className={`mt-0.5 text-[10px] ${exportFormat === 'st' ? 'text-white/70' : 'text-gray-400'}`}>
+                  可直接导入的 .jsonl
+                </p>
+              </button>
+              <button
+                type="button"
+                onClick={() => setExportFormat('json')}
+                className={`rounded-xl border px-3 py-2.5 text-left ${
+                  exportFormat === 'json' ? 'border-black bg-black text-white' : 'border-gray-200 text-gray-700'
+                }`}
+              >
+                <p className="text-xs font-semibold">通用 JSON</p>
+                <p className={`mt-0.5 text-[10px] ${exportFormat === 'json' ? 'text-white/70' : 'text-gray-400'}`}>
+                  带角色信息的 .json
+                </p>
+              </button>
+            </div>
+
             <div className="space-y-2 rounded-xl bg-gray-50 p-3 text-xs leading-5 text-gray-600">
               <p>· 每次导出消耗 <span className="font-semibold text-red-500">500 共鸣币</span></p>
-              <p>· 导出为 JSON 文件，可直接导入其他软件或自行分析</p>
-              <p>· 为保护隐私，导出成功后服务器会<span className="font-semibold text-red-500">彻底删除</span>这段聊天记录</p>
+              <p>· 只会删除你和这个角色的<span className="font-semibold">聊天记录</span>，角色本身不会被删除</p>
+              <p>· 为保护隐私，导出成功后服务器会彻底删除这段对话</p>
               <p>· 删除后无法恢复，请确认后再导出</p>
             </div>
             <div className="mt-4 flex gap-3">
