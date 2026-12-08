@@ -64,6 +64,16 @@ function parseFile(content: string): { name: string; size: string } | null {
 
 const isNotice = (content: string) => content.startsWith(NOTICE_PREFIX);
 
+// 聊天背景可选色
+const BG_PRESETS = [
+  { key: 'default', label: '默认', color: '#ededed' },
+  { key: 'warm', label: '暖白', color: '#f7efe6' },
+  { key: 'green', label: '豆绿', color: '#e8f1e6' },
+  { key: 'pink', label: '浅粉', color: '#fbe9ee' },
+  { key: 'blue', label: '雾蓝', color: '#e6eef7' },
+  { key: 'night', label: '夜间', color: '#1f2430' },
+];
+
 /** 把带标记的消息转成模型能读的文字 */
 function toReadable(content: string): string {
   const transfer = parseTransfer(content);
@@ -86,6 +96,12 @@ export default function PhoneChatPage() {
   const [loading, setLoading] = useState(true);
   const [showActions, setShowActions] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [bgOpen, setBgOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [keyword, setKeyword] = useState('');
+  const [bgKey, setBgKey] = useState('default');
   const [musicOpen, setMusicOpen] = useState(false);
   const [postOpen, setPostOpen] = useState(false);
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
@@ -369,16 +385,77 @@ export default function PhoneChatPage() {
     }
   };
 
+  useEffect(() => {
+    if (!characterId) return;
+    try {
+      const saved = localStorage.getItem(`phone_bg_${characterId}`);
+      if (saved) setBgKey(saved);
+    } catch {
+      /* ignore */
+    }
+  }, [characterId]);
+
+  const changeBg = (key: string) => {
+    setBgKey(key);
+    try {
+      localStorage.setItem(`phone_bg_${characterId}`, key);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const handleExport = async () => {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const res = await fetch(
+        `/api/chats/${encodeURIComponent(String(characterId))}/export?channel=phone`,
+        { method: 'POST', credentials: 'same-origin' },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.message || '导出失败');
+      const blob = new Blob([String(data.text || '')], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `聊天记录-${character?.name || '角色'}-${new Date().toISOString().slice(0, 10)}.txt`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setMessages([]);
+      setExportOpen(false);
+      void refreshUser();
+      toast.success(`已导出并清空记录（扣除 ${data.cost || 500} 币）`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '导出失败');
+    } finally {
+      setExporting(false);
+    }
+  };
+
   const name = character?.name || '对方';
   const avatar = String(character?.portraitUrl || character?.imageUrl || '');
   const userAvatar = String(user?.avatarUrl || '');
+  const searchResults = keyword.trim()
+    ? messages.filter((m) => !isNotice(m.content) && toReadable(m.content).includes(keyword.trim()))
+    : [];
 
   return (
-    <div className="fixed inset-0 flex flex-col bg-[#ededed]" style={{ paddingBottom: kbHeight }}>
+    <div
+      className="fixed inset-0 flex flex-col"
+      style={{
+        paddingBottom: kbHeight,
+        backgroundColor: BG_PRESETS.find((b) => b.key === bgKey)?.color || '#ededed',
+      }}
+    >
       {/* 顶部栏 */}
       <header
-        className="relative z-20 flex items-center gap-2 border-b border-black/5 bg-[#ededed] px-3 pb-2"
-        style={{ paddingTop: 'calc(var(--safe-top, 0px) + 10px)' }}
+        className="z-20 flex items-center gap-2 border-b border-black/5 px-3 pb-2"
+        style={{
+          paddingTop: 'calc(var(--safe-top, 0px) + 10px)',
+          backgroundColor: BG_PRESETS.find((b) => b.key === bgKey)?.color || '#ededed',
+        }}
       >
         <button
           type="button"
@@ -395,49 +472,11 @@ export default function PhoneChatPage() {
         <button
           type="button"
           aria-label="更多"
-          onClick={() => setMenuOpen((v) => !v)}
+          onClick={() => setMenuOpen(true)}
           className="rounded-full p-1.5 text-gray-700"
         >
           <MoreHorizontal className="h-6 w-6" />
         </button>
-
-        {menuOpen && (
-          <>
-            <div className="fixed inset-0 z-40" onClick={() => setMenuOpen(false)} />
-            <div className="absolute right-3 top-full z-50 mt-1 w-40 overflow-hidden rounded-xl bg-white shadow-xl">
-              <button
-                type="button"
-                onClick={() => {
-                  setMenuOpen(false);
-                  navigate(`/chat/${characterId}`);
-                }}
-                className="w-full px-4 py-3 text-left text-sm text-gray-700 active:bg-gray-50"
-              >
-                切回对话
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  setMenuOpen(false);
-                  if (sending) return;
-                  try {
-                    await fetch(`/api/chats/${encodeURIComponent(String(characterId))}?channel=phone`, {
-                      method: 'DELETE',
-                      credentials: 'same-origin',
-                    });
-                    setMessages([]);
-                    toast.success('聊天记录已清空');
-                  } catch {
-                    toast.error('清空失败');
-                  }
-                }}
-                className="w-full border-t border-gray-100 px-4 py-3 text-left text-sm text-red-500 active:bg-gray-50"
-              >
-                清空聊天记录
-              </button>
-            </div>
-          </>
-        )}
       </header>
 
       {/* 消息列表 */}
@@ -744,6 +783,183 @@ export default function PhoneChatPage() {
         </div>
       )}
 
+      {/* 聊天设置 */}
+      {menuOpen && (
+        <div className="fixed inset-0 z-50 flex items-end" onClick={() => setMenuOpen(false)}>
+          <div className="absolute inset-0 bg-black/40" />
+          <div
+            className="relative w-full rounded-t-2xl bg-white pb-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mx-auto mt-2 h-1 w-10 rounded-full bg-gray-300" />
+            <p className="py-3 text-center text-sm font-semibold text-gray-800">聊天设置</p>
+            {[
+              {
+                label: '设置聊天背景',
+                onClick: () => {
+                  setMenuOpen(false);
+                  setBgOpen(true);
+                },
+              },
+              {
+                label: '查找聊天记录',
+                onClick: () => {
+                  setMenuOpen(false);
+                  setKeyword('');
+                  setSearchOpen(true);
+                },
+              },
+              {
+                label: '清空聊天记录',
+                danger: true,
+                onClick: async () => {
+                  setMenuOpen(false);
+                  if (sending) return;
+                  try {
+                    await fetch(
+                      `/api/chats/${encodeURIComponent(String(characterId))}?channel=phone`,
+                      { method: 'DELETE', credentials: 'same-origin' },
+                    );
+                    setMessages([]);
+                    toast.success('聊天记录已清空');
+                  } catch {
+                    toast.error('清空失败');
+                  }
+                },
+              },
+              {
+                label: '导出聊天记录',
+                onClick: () => {
+                  setMenuOpen(false);
+                  setExportOpen(true);
+                },
+              },
+            ].map((item) => (
+              <button
+                key={item.label}
+                type="button"
+                onClick={() => void item.onClick()}
+                className={`w-full border-t border-gray-100 px-4 py-3.5 text-left text-sm active:bg-gray-50 ${
+                  item.danger ? 'text-red-500' : 'text-gray-800'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* 设置聊天背景 */}
+      {bgOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-6"
+          onClick={() => setBgOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl bg-white p-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-4 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-gray-900">设置聊天背景</h3>
+              <button type="button" onClick={() => setBgOpen(false)} aria-label="关闭">
+                <X className="h-5 w-5 text-gray-400" />
+              </button>
+            </div>
+            <div className="grid grid-cols-3 gap-3">
+              {BG_PRESETS.map((bg) => (
+                <button
+                  key={bg.key}
+                  type="button"
+                  onClick={() => {
+                    changeBg(bg.key);
+                    setBgOpen(false);
+                  }}
+                  className={`flex flex-col items-center gap-1.5 rounded-xl border p-2 ${
+                    bgKey === bg.key ? 'border-[#07c160]' : 'border-gray-200'
+                  }`}
+                >
+                  <span
+                    className="h-12 w-full rounded-lg border border-black/5"
+                    style={{ backgroundColor: bg.color }}
+                  />
+                  <span className="text-[11px] text-gray-600">{bg.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 查找聊天记录 */}
+      {searchOpen && (
+        <div className="fixed inset-0 z-50 flex flex-col bg-white">
+          <header
+            className="flex items-center gap-2 border-b border-gray-100 px-3 pb-2"
+            style={{ paddingTop: 'calc(var(--safe-top, 0px) + 12px)' }}
+          >
+            <button type="button" onClick={() => setSearchOpen(false)} aria-label="返回">
+              <ArrowLeft className="h-6 w-6 text-gray-700" />
+            </button>
+            <input
+              autoFocus
+              value={keyword}
+              onChange={(e) => setKeyword(e.target.value)}
+              placeholder="搜索聊天记录"
+              className="min-w-0 flex-1 rounded-full bg-gray-100 px-3 py-2 text-sm outline-none"
+            />
+          </header>
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            {!keyword.trim() ? (
+              <p className="mt-10 text-center text-xs text-gray-400">输入关键词开始查找</p>
+            ) : searchResults.length === 0 ? (
+              <p className="mt-10 text-center text-xs text-gray-400">没有找到相关记录</p>
+            ) : (
+              searchResults.map((m) => (
+                <div key={m.id} className="border-b border-gray-50 px-4 py-3">
+                  <p className="mb-1 text-[11px] text-gray-400">
+                    {m.role === 'user' ? '我' : name} · {formatTimeLabel(m.createdAt)}
+                  </p>
+                  <p className="text-sm text-gray-800">{toReadable(m.content)}</p>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 导出聊天记录 */}
+      {exportOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-6">
+          <div className="w-full max-w-sm rounded-2xl bg-white p-5">
+            <h3 className="mb-3 text-center text-base font-bold text-gray-900">导出聊天记录</h3>
+            <div className="space-y-2 rounded-xl bg-gray-50 p-3 text-xs leading-5 text-gray-600">
+              <p>· 每次导出消耗 <span className="font-semibold text-red-500">500 共鸣币</span></p>
+              <p>· 导出后会得到一个 txt 文件，保存在你的设备上</p>
+              <p>· 为保护隐私，导出成功后服务器会<span className="font-semibold text-red-500">彻底删除</span>这段聊天记录</p>
+              <p>· 删除后无法恢复，请确认后再导出</p>
+            </div>
+            <div className="mt-4 flex gap-3">
+              <button
+                type="button"
+                onClick={() => setExportOpen(false)}
+                className="h-11 flex-1 rounded-full bg-gray-100 text-sm font-medium text-gray-600 active:scale-[0.98]"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={exporting}
+                onClick={() => void handleExport()}
+                className="h-11 flex-1 rounded-full bg-black text-sm font-medium text-white active:scale-[0.98] disabled:opacity-60"
+              >
+                {exporting ? '导出中…' : '确认导出'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* 文件：两个入口 */}
       {fileMenuOpen && (
         <div
@@ -763,7 +979,7 @@ export default function PhoneChatPage() {
               }}
               className="w-full border-b border-gray-100 px-4 py-3.5 text-left text-sm text-gray-800 active:bg-gray-50"
             >
-              粘贴链接
+              复制链接在此
             </button>
             <button
               type="button"
@@ -771,16 +987,9 @@ export default function PhoneChatPage() {
                 setFileMenuOpen(false);
                 fileInputRef.current?.click();
               }}
-              className="w-full border-b border-gray-100 px-4 py-3.5 text-left text-sm text-gray-800 active:bg-gray-50"
+              className="w-full px-4 py-3.5 text-left text-sm text-gray-800 active:bg-gray-50"
             >
               选择本地文件
-            </button>
-            <button
-              type="button"
-              onClick={() => setFileMenuOpen(false)}
-              className="w-full px-4 py-3.5 text-left text-sm text-gray-400 active:bg-gray-50"
-            >
-              取消
             </button>
           </div>
         </div>

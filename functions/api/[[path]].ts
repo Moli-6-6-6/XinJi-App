@@ -2202,8 +2202,54 @@ async function handleChatSync(request: Request, env: any, user: any, characterId
   return json({ ok: true, count: incoming.length });
 }
 
-async function handleChatDelete(env: any, user: any, characterId: string, channel = 'chat') {
+// ---------- 导出聊天记录（500 币一次，导出后清空该会话） ----------
+const EXPORT_COST = 500;
+
+function readableForExport(content: string): string {
+  return String(content || '')
+    .replace(/^\[\[transfer\]\]([^|]*)\|?(.*)$/, (_s: string, amt: string, note: string) =>
+      `[转账 ${amt} 元${note ? `，备注：${note}` : ''}]`,
+    )
+    .replace(/^\[\[file\]\]([^|]*)\|?(.*)$/, (_s: string, fname: string, extra: string) =>
+      `[文件：${fname}${extra ? ` (${extra})` : ''}]`,
+    )
+    .replace(/^\[\[notice\]\](.*)$/, (_s: string, text: string) => text);
+}
+
+async function handleChatExport(env: any, user: any, characterId: string, channel = 'chat') {
+  if (channel === 'phone' && user.role !== 'admin') return fail('手机模式暂未开放', 403);
   const chatId = chatIdOf(user.id, characterId, channel);
+
+  const balRow: any = await env.DB.prepare('SELECT coins FROM users WHERE id = ?1').bind(user.id).first();
+  const balance = Number(balRow?.coins || 0);
+  if (balance < EXPORT_COST) {
+    return fail(`共鸣币不足（导出需要 ${EXPORT_COST} 币，当前 ${balance} 币）`, 402);
+  }
+
+  const rows: any = await env.DB.prepare(
+    "SELECT role, content, created_at FROM chat_messages WHERE chat_id = ?1 AND role != 'system' ORDER BY created_at ASC, rowid ASC",
+  )
+    .bind(chatId)
+    .all();
+  const list: any[] = rows.results || [];
+  if (list.length === 0) return fail('没有可导出的聊天记录', 400);
+
+  const transcript = list
+    .map((r) => `${r.role === 'user' ? '我' : '对方'}  ${r.created_at}\n${readableForExport(r.content)}`)
+    .join('\n\n');
+
+  // 扣币 + 记流水
+  await env.DB.prepare('UPDATE users SET coins = coins - ?1 WHERE id = ?2').bind(EXPORT_COST, user.id).run();
+  await logCoins(env, user.id, -EXPORT_COST, balance - EXPORT_COST, 'export', '导出聊天记录');
+
+  // 隐私：导出后彻底删除该会话
+  await env.DB.prepare('DELETE FROM chat_messages WHERE chat_id = ?1').bind(chatId).run();
+  await env.DB.prepare('DELETE FROM chats WHERE id = ?1').bind(chatId).run();
+
+  return json({ ok: true, coins: balance - EXPORT_COST, cost: EXPORT_COST, count: list.length, text: transcript });
+}
+
+async function handleChatDelete(env: any, user: any, characterId: string, channel = 'chat') {  const chatId = chatIdOf(user.id, characterId, channel);
   await env.DB.prepare('DELETE FROM chat_messages WHERE chat_id = ?1').bind(chatId).run();
   await env.DB.prepare('DELETE FROM chats WHERE id = ?1').bind(chatId).run();
   return json({ ok: true });
@@ -4043,6 +4089,15 @@ export const onRequest = async (ctx: any): Promise<Response> => {
       const channel = url.searchParams.get('channel') === 'phone' ? 'phone' : 'chat';
       if (channel === 'phone' && user.role !== 'admin') return fail('手机模式暂未开放', 403);
       return await handleChatList(env, user, channel);
+    }
+
+    const chatExportMatch = path.match(/^\/chats\/([^/]+)\/export$/);
+    if (chatExportMatch && method === 'POST') {
+      const cid = decodeURIComponent(chatExportMatch[1]);
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      const channel = url.searchParams.get('channel') === 'phone' ? 'phone' : 'chat';
+      return await handleChatExport(env, user, cid, channel);
     }
 
     const chatMatch = path.match(/^\/chats\/([^/]+)$/);
