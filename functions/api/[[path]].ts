@@ -563,6 +563,144 @@ async function fetchSharedLink(url: string): Promise<{ ok: boolean; title: strin
   return { ok: false, title: '', text: '' };
 }
 
+// ---------- 角色转账给用户（共鸣币礼物） ----------
+const GIFT_MAX = 120;
+const GIFT_DAILY_MAX = 3;
+const GIFT_COOLDOWN_MS = 5 * 60 * 1000;
+
+const GIFT_TRIGGER_WORDS: Array<{ key: string; words: string[] }> = [
+  {
+    key: 'ask',
+    words: ['给钱', '红包', '送我', '礼物', '买给我', '请我', '打钱', '发个红包', '给我点钱', '转我点'],
+  },
+  {
+    key: 'buy',
+    words: ['想买', '想吃', '想喝', '好饿', '饿了', '买不起', '没钱了', '想吃点', '想喝点', '想逛街'],
+  },
+];
+
+function detectGiftTrigger(text: string, isTransfer: boolean): string {
+  if (isTransfer) return 'transfer';
+  const content = String(text || '');
+  if (!content) return '';
+  for (const group of GIFT_TRIGGER_WORDS) {
+    if (group.words.some((w) => content.includes(w))) return group.key;
+  }
+  return '';
+}
+
+/** 60 以下占 80%，61~120 占 20% */
+function randomGiftAmount(): number {
+  if (Math.random() < 0.8) return 1 + Math.floor(Math.random() * 60);
+  return 61 + Math.floor(Math.random() * 60);
+}
+
+/** 触发判定：返回新建的待领取礼物；不触发返回 null */
+async function maybeCreateCoinGift(
+  env: any,
+  user: any,
+  characterId: string,
+  characterName: string,
+  userText: string,
+  isTransfer: boolean,
+): Promise<{ id: string; amount: number } | null> {
+  const trigger = detectGiftTrigger(userText, isTransfer);
+  if (!trigger || !characterId) return null;
+
+  try {
+    const day = dayKey();
+    // 每日上限
+    const cnt: any = await env.DB.prepare(
+      'SELECT COUNT(*) AS n FROM coin_gifts WHERE user_id = ?1 AND day = ?2',
+    )
+      .bind(user.id, day)
+      .first();
+    if (Number(cnt?.n || 0) >= GIFT_DAILY_MAX) return null;
+
+    // 冷却
+    const last: any = await env.DB.prepare(
+      'SELECT created_at FROM coin_gifts WHERE user_id = ?1 ORDER BY created_at DESC LIMIT 1',
+    )
+      .bind(user.id)
+      .first();
+    if (last?.created_at) {
+      const elapsed = Date.now() - Date.parse(String(last.created_at));
+      if (elapsed < GIFT_COOLDOWN_MS) return null;
+    }
+
+    // 这个角色是否拿过「首次必中」：拿过就不再必中
+    const charGift: any = await env.DB.prepare(
+      'SELECT id FROM coin_gifts WHERE user_id = ?1 AND character_id = ?2 AND guaranteed = 1 LIMIT 1',
+    )
+      .bind(user.id, characterId)
+      .first();
+    // 今天是否已经用过一次「必中」
+    const todayGuaranteed: any = await env.DB.prepare(
+      'SELECT id FROM coin_gifts WHERE user_id = ?1 AND day = ?2 AND guaranteed = 1 LIMIT 1',
+    )
+      .bind(user.id, day)
+      .first();
+
+    const guaranteed = !charGift && !todayGuaranteed;
+    let hit = guaranteed;
+    if (!guaranteed) {
+      const chance = trigger === 'transfer' ? 0.8 : trigger === 'ask' ? 0.5 : 0.45;
+      hit = Math.random() < chance;
+    }
+    if (!hit) return null;
+
+    const amount = randomGiftAmount();
+    const id = 'gift_' + randomHex(8);
+    await env.DB.prepare(
+      'INSERT INTO coin_gifts (id, user_id, character_id, character_name, amount, trigger, guaranteed, status, day, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,\'pending\',?8,?9)',
+    )
+      .bind(id, user.id, characterId, characterName || '', amount, trigger, guaranteed ? 1 : 0, day, new Date().toISOString())
+      .run();
+    return { id, amount };
+  } catch {
+    return null;
+  }
+}
+
+async function handleGiftClaim(request: Request, env: any, user: any) {
+  const body: any = await request.json().catch(() => ({}));
+  const id = String(body?.id || '').trim();
+  if (!id) return fail('缺少参数', 400);
+
+  const gift: any = await env.DB.prepare(
+    'SELECT * FROM coin_gifts WHERE id = ?1 AND user_id = ?2',
+  )
+    .bind(id, user.id)
+    .first();
+  if (!gift) return fail('礼物不存在', 404);
+  if (gift.status === 'claimed') return json({ success: false, message: '已经领取过了' }, 200);
+
+  const amount = Number(gift.amount || 0);
+
+  // 从管理员账户扣
+  const admin: any = await env.DB.prepare(
+    "SELECT id, coins FROM users WHERE role = 'admin' ORDER BY coins DESC LIMIT 1",
+  ).first();
+  if (!admin) return json({ success: false, message: '暂不可领取，请联系管理员' }, 200);
+  const adminBalance = Number(admin.coins || 0);
+  if (adminBalance < amount) {
+    return json({ success: false, message: '这个心意暂时发不出来，稍后再来' }, 200);
+  }
+
+  const userRow: any = await env.DB.prepare('SELECT coins FROM users WHERE id = ?1').bind(user.id).first();
+  const balance = Number(userRow?.coins || 0);
+
+  await env.DB.prepare('UPDATE users SET coins = coins - ?1 WHERE id = ?2').bind(amount, admin.id).run();
+  await env.DB.prepare('UPDATE users SET coins = coins + ?1 WHERE id = ?2').bind(amount, user.id).run();
+  await logCoins(env, admin.id, -amount, adminBalance - amount, 'gift_out', `角色转账给用户 · ${user.nickname}(${gift.character_name || ''})`);
+  await logCoins(env, user.id, amount, balance + amount, 'gift_in', `收到${gift.character_name || '角色'}的转账`);
+  await env.DB.prepare("UPDATE coin_gifts SET status = 'claimed', claimed_at = ?1 WHERE id = ?2")
+    .bind(new Date().toISOString(), id)
+    .run();
+
+  return json({ success: true, amount, coins: balance + amount, characterName: gift.character_name || '' });
+}
+
 const LINK_DAILY_LIMIT = 3;
 
 /** 处理分享链接：限额、去重、抓正文；返回要注入的 system 文案 */
@@ -1183,6 +1321,25 @@ async function handleChat(request: Request, env: any, ctx?: any) {
   }
 
   const reader = upstream.body!.getReader();
+
+  // 角色转账：命中触发场景时，创建一个待领取的礼物（领取时才真正扣管理员账户）
+  let giftInfo: { id: string; amount: number } | null = null;
+  try {
+    const lastUserMessage =
+      [...dialogMessages].reverse().find((m: any) => m.role === 'user')?.content || '';
+    const isTransferMsg = /转账|\[\[transfer\]\]/.test(lastUserMessage);
+    giftInfo = await maybeCreateCoinGift(
+      env,
+      user,
+      characterId,
+      String(body?.characterName || ''),
+      lastUserMessage,
+      isTransferMsg,
+    );
+  } catch {
+    giftInfo = null;
+  }
+
   // 调试：从 SSE 数据流中探测 finish_reason，便于确认是否仍被 max_tokens 截断
   const finishProbeDecoder = new TextDecoder('utf-8');
   let finishProbe = '';
@@ -1228,6 +1385,7 @@ async function handleChat(request: Request, env: any, ctx?: any) {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-cache, no-store',
       'X-Coins-Balance': String(balance - cost),
+      ...(giftInfo ? { 'X-Coin-Gift': `${giftInfo.id}:${giftInfo.amount}` } : {}),
     },
   });
 
@@ -4539,6 +4697,12 @@ export const onRequest = async (ctx: any): Promise<Response> => {
       const user = await getSessionUser(env, request);
       if (!user || user.role !== 'admin') return fail('无权限', 403);
       return await handleFeedDelete(env, user, decodeURIComponent(feedPost[1]));
+    }
+
+    if (path === '/coin-gift/claim' && method === 'POST') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleGiftClaim(request, env, user);
     }
 
     if (path === '/export/deduct' && method === 'POST') {

@@ -46,6 +46,7 @@ const FILE_PREFIX = '[[file]]';
 const LINK_PREFIX = '[[link]]';
 const LINK_TEXT_PREFIX = '[用户分享的链接：';
 const NOTICE_PREFIX = '[[notice]]';
+const GIFT_PREFIX = '[[gift]]';
 
 function parseTransfer(content: string): { amount: string; note: string } | null {
   if (content.startsWith(TRANSFER_PREFIX)) {
@@ -79,6 +80,13 @@ function parseLink(content: string): string | null {
 }
 
 const isNotice = (content: string) => content.startsWith(NOTICE_PREFIX);
+
+/** 角色转账：[gift]id|amount */
+function parseGift(content: string): { id: string; amount: number } | null {
+  if (!content.startsWith(GIFT_PREFIX)) return null;
+  const [id, amount] = content.slice(GIFT_PREFIX.length).split('|');
+  return { id: id || '', amount: Number(amount) || 0 };
+}
 
 // 聊天背景可选色
 const BG_PRESETS = [
@@ -120,6 +128,9 @@ export default function PhoneChatPage() {
   const [exporting, setExporting] = useState(false);
   const [keyword, setKeyword] = useState('');
   const [bgKey, setBgKey] = useState('default');
+  const [claimingId, setClaimingId] = useState('');
+  const [claimedIds, setClaimedIds] = useState<string[]>([]);
+  const [claimInfo, setClaimInfo] = useState<{ amount: number; characterName: string } | null>(null);
   const [customBg, setCustomBg] = useState('');
   // 长按消息后的操作菜单
   const [actionTarget, setActionTarget] = useState<{ message: PhoneMessage; index: number } | null>(null);
@@ -317,7 +328,7 @@ export default function PhoneChatPage() {
   };
 
   /** 只发一次请求，后端负责拼装：人设 → 主聊天前情提要 → 手机规则 → 最近 15 条 → 当前输入 */
-  const callApi = async (text: string): Promise<string> => {
+  const callApi = async (text: string): Promise<{ reply: string; gift: { id: string; amount: number } | null }> => {
     const res = await fetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -346,6 +357,13 @@ export default function PhoneChatPage() {
     }
     const reader = res.body?.getReader();
     if (!reader) throw new Error('无响应');
+    // 角色转账：服务端通过响应头下发待领取礼物
+    let gift: { id: string; amount: number } | null = null;
+    const giftHeader = res.headers.get('X-Coin-Gift') || '';
+    if (giftHeader) {
+      const [gid, amt] = giftHeader.split(':');
+      if (gid) gift = { id: gid, amount: Number(amt) || 0 };
+    }
     const decoder = new TextDecoder();
     let buffer = '';
     let text2 = '';
@@ -369,7 +387,7 @@ export default function PhoneChatPage() {
         }
       }
     }
-    return text2.trim();
+    return { reply: text2.trim(), gift };
   };
 
   /** 把 AI 返回的整段文字按 || 拆成多条，逐条 800ms 弹出 */
@@ -472,8 +490,19 @@ export default function PhoneChatPage() {
         setMessages(base);
         scrollToBottom();
       }
-      const reply = await callApi(toReadable(content));
-      const finalList = await revealReplies(reply, base);
+      const { reply, gift } = await callApi(toReadable(content));
+      let finalList = await revealReplies(reply, base);
+      if (gift) {
+        const giftMsg: PhoneMessage = {
+          id: `pm-${Date.now()}-gift`,
+          role: 'assistant',
+          content: `${GIFT_PREFIX}${gift.id}|${gift.amount}`,
+          createdAt: new Date(Date.now() + 1500).toISOString(),
+        };
+        finalList = [...finalList, giftMsg];
+        setMessages(finalList);
+        scrollToBottom();
+      }
       todayCountRef.current += 1 + Math.max(0, finalList.length - base.length);
       await saveMessages(finalList);
       void refreshUser();
@@ -621,7 +650,7 @@ export default function PhoneChatPage() {
     setSending(true);
     setTyping(true);
     try {
-      const reply = await callApi(toReadable(userMsg.content));
+      const { reply } = await callApi(toReadable(userMsg.content));
       const finalList = await revealReplies(reply, base);
       await saveMessages(finalList);
       void refreshUser();
@@ -653,6 +682,35 @@ export default function PhoneChatPage() {
     if (longPressTimer.current) {
       window.clearTimeout(longPressTimer.current);
       longPressTimer.current = null;
+    }
+  };
+
+  const claimGift = async (gift: { id: string; amount: number }) => {
+    if (claimingId) return;
+    setClaimingId(gift.id);
+    try {
+      const res = await fetch('/api/coin-gift/claim', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ id: gift.id }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!data?.success) {
+        toast.error(data?.message || '领取失败');
+        setClaimedIds((prev) => [...prev, gift.id]);
+        return;
+      }
+      setClaimedIds((prev) => [...prev, gift.id]);
+      setClaimInfo({
+        amount: Number(data.amount || gift.amount),
+        characterName: data.characterName || character?.name || '对方',
+      });
+      void refreshUser();
+    } catch {
+      toast.error('领取失败，请稍后再试');
+    } finally {
+      setClaimingId('');
     }
   };
 
@@ -726,6 +784,7 @@ export default function PhoneChatPage() {
             !prev ||
             new Date(m.createdAt).getTime() - new Date(prev.createdAt).getTime() > TIME_GAP_MS;
           const transfer = parseTransfer(m.content);
+          const gift = parseGift(m.content);
           const link = parseLink(m.content);
           const file = parseFile(m.content);
           return (
@@ -759,7 +818,31 @@ export default function PhoneChatPage() {
                     </div>
                   )}
 
-                  {transfer ? (
+                  {gift ? (
+                    <div className="w-[196px] overflow-hidden rounded-[6px] bg-[#f6c79c] px-3 pb-2 pt-3">
+                      <div className="flex items-center gap-2.5">
+                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-[2.5px] border-white/85 text-[15px] text-white/85">
+                          ¥
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-[15px] leading-5 text-white">¥{gift.amount}</p>
+                          <p className="text-[13px] leading-4 text-white/85">角色转账</p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={claimedIds.includes(gift.id) || claimingId === gift.id}
+                        onClick={() => void claimGift(gift)}
+                        className="mt-2 w-full rounded bg-white/85 py-1.5 text-[12px] font-medium text-[#8a5a2b] disabled:opacity-60"
+                      >
+                        {claimedIds.includes(gift.id)
+                          ? '已领取'
+                          : claimingId === gift.id
+                            ? '领取中…'
+                            : '领取'}
+                      </button>
+                    </div>
+                  ) : transfer ? (
                     <div className="relative w-[196px]">
                       <div
                         className={`absolute top-[18px] z-0 h-2.5 w-2.5 rotate-45 bg-[#f6c79c] ${
@@ -1300,6 +1383,28 @@ export default function PhoneChatPage() {
           </div>
         </div>
       )}
+      {/* 领取提示 */}
+      {claimInfo && (
+        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/50 px-6">
+          <div className="w-full max-w-sm rounded-2xl bg-white p-6 text-center">
+            <p className="text-3xl">🎁</p>
+            <h3 className="mt-2 text-base font-bold text-gray-900">
+              {claimInfo.characterName} 给你转了 {claimInfo.amount} 共鸣币
+            </h3>
+            <p className="mt-2 text-xs leading-5 text-gray-500">
+              共鸣币是心迹共鸣里的通用货币，可用于和角色对话（普通模式 2 币/条，手机模式 1 币/条）。
+            </p>
+            <button
+              type="button"
+              onClick={() => setClaimInfo(null)}
+              className="mt-4 w-full rounded-full bg-black py-3 text-sm font-medium text-white"
+            >
+              收下
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* 每日消息上限提示 */}
       {dailyLimitOpen && (
         <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/50 px-6 backdrop-blur-sm">

@@ -146,6 +146,13 @@ const MODE_COST: Record<'basic' | 'thinking', number> = { basic: 2, thinking: 3 
 const LINK_MSG_PATTERN = /^\[分享了一个链接：(https?:\/\/[^\]]+)\]$/;
 const getLinkUrl = (content: string): string => LINK_MSG_PATTERN.exec(content)?.[1] || '';
 
+const GIFT_MSG_PREFIX = '[[gift]]';
+const getGift = (content: string): { id: string; amount: number } | null => {
+  if (!content.startsWith(GIFT_MSG_PREFIX)) return null;
+  const [id, amount] = content.slice(GIFT_MSG_PREFIX.length).split('|');
+  return id ? { id, amount: Number(amount) || 0 } : null;
+};
+
 const LinkCard: React.FC<{ url: string }> = ({ url }) => (
   <div className="max-w-[80%] overflow-hidden rounded-2xl rounded-tr-md bg-white">
     <div className="flex items-center gap-2 px-3 py-3">
@@ -439,6 +446,11 @@ const ChatPage: React.FC = () => {
   const [portraitLoadError, setPortraitLoadError] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  // 角色转账：服务端通过响应头下发待领取礼物
+  const pendingGiftRef = useRef<{ id: string; amount: number } | null>(null);
+  const [claimInfo, setClaimInfo] = useState<{ amount: number; characterName: string } | null>(null);
+  const [claimedGiftIds, setClaimedGiftIds] = useState<string[]>([]);
+  const [claimingGiftId, setClaimingGiftId] = useState('');
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -996,6 +1008,12 @@ const ChatPage: React.FC = () => {
       throw new Error('响应为空：当前浏览器不支持流式读取');
     }
 
+    const giftHeader = res.headers.get('X-Coin-Gift') || '';
+    if (giftHeader) {
+      const [gid, amt] = giftHeader.split(':');
+      if (gid) pendingGiftRef.current = { id: gid, amount: Number(amt) || 0 };
+    }
+
     const reader = res.body.getReader();
     const decoder = new TextDecoder('utf-8');
     let buffer = '';
@@ -1138,6 +1156,35 @@ const ChatPage: React.FC = () => {
       toast.error(err instanceof Error ? err.message : '导出失败');
     } finally {
       setExporting(false);
+    }
+  };
+
+  const claimGift = async (gift: { id: string; amount: number }) => {
+    if (claimingGiftId) return;
+    setClaimingGiftId(gift.id);
+    try {
+      const res = await fetch('/api/coin-gift/claim', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ id: gift.id }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!data?.success) {
+        toast.error(data?.message || '领取失败');
+        setClaimedGiftIds((prev) => [...prev, gift.id]);
+        return;
+      }
+      setClaimedGiftIds((prev) => [...prev, gift.id]);
+      setClaimInfo({
+        amount: Number(data.amount || gift.amount),
+        characterName: data.characterName || character?.name || '角色',
+      });
+      void refreshUser();
+    } catch {
+      toast.error('领取失败，请稍后再试');
+    } finally {
+      setClaimingGiftId('');
     }
   };
 
@@ -1292,6 +1339,25 @@ const ChatPage: React.FC = () => {
       void refreshUser();
       if (hasApi && !deductThinkingFee(character.name, cost)) {
         toast.info('扣费失败，余额可能已不足');
+      }
+      // 角色转账：把待领取礼物作为一张卡片插到聊天里
+      if (pendingGiftRef.current) {
+        const gift = pendingGiftRef.current;
+        pendingGiftRef.current = null;
+        setMessages((prev) => {
+          const next: ChatMessage[] = [
+            ...prev,
+            {
+              id: `msg-${Date.now()}-gift`,
+              conversationId: characterId,
+              role: 'assistant',
+              content: `[[gift]]${gift.id}|${gift.amount}`,
+              createdAt: new Date().toISOString(),
+            },
+          ];
+          saveMessagesToStorage(characterId, next);
+          return next;
+        });
       }
     } catch (err) {
       stopPlayback();
@@ -1805,7 +1871,33 @@ const ChatPage: React.FC = () => {
             key={msg.id}
             className={`flex mb-3 px-4 ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
           >
-            {msg.role === 'assistant' ? (
+            {getGift(msg.content) ? (
+              (() => {
+                const gift = getGift(msg.content)!;
+                const claimed = claimedGiftIds.includes(gift.id);
+                return (
+                  <div className="w-[220px] overflow-hidden rounded-2xl bg-[#f6c79c] px-3 pb-2 pt-3">
+                    <div className="flex items-center gap-2.5">
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-[2.5px] border-white/85 text-[15px] text-white/85">
+                        ¥
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[15px] leading-5 text-white">¥{gift.amount}</p>
+                        <p className="text-[13px] leading-4 text-white/85">角色转账</p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={claimed || claimingGiftId === gift.id}
+                      onClick={() => void claimGift(gift)}
+                      className="mt-2 w-full rounded bg-white/85 py-1.5 text-[12px] font-medium text-[#8a5a2b] disabled:opacity-60"
+                    >
+                      {claimed ? '已领取' : claimingGiftId === gift.id ? '领取中…' : '领取'}
+                    </button>
+                  </div>
+                );
+              })()
+            ) : msg.role === 'assistant' ? (
               <div
                 className="relative max-w-[80%]"
                 style={{ WebkitTouchCallout: 'none', touchCallout: 'none' } as React.CSSProperties}
@@ -2543,6 +2635,28 @@ const ChatPage: React.FC = () => {
                 {exporting ? '处理中…' : '确认保存'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* 领取提示 */}
+      {claimInfo && (
+        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 px-6">
+          <div className="w-full max-w-sm rounded-2xl bg-white p-6 text-center">
+            <p className="text-3xl">🎁</p>
+            <h3 className="mt-2 text-base font-bold text-gray-900">
+              {claimInfo.characterName} 给你转了 {claimInfo.amount} 共鸣币
+            </h3>
+            <p className="mt-2 text-xs leading-5 text-gray-500">
+              共鸣币是心迹共鸣里的通用货币，可用于和角色对话（普通模式 2 币/条，手机模式 1 币/条）。
+            </p>
+            <button
+              type="button"
+              onClick={() => setClaimInfo(null)}
+              className="mt-4 w-full rounded-full bg-black py-3 text-sm font-medium text-white"
+            >
+              收下
+            </button>
           </div>
         </div>
       )}
