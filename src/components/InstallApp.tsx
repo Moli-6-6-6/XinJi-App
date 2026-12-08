@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Info, ChevronRight, X, Download } from 'lucide-react';
 
-const APK_DOWNLOAD_URL =
+// 兜底地址：即使 version.json 拉取失败也能下载最新包
+const FALLBACK_APK_URL =
   'https://github.com/Moli-6-6-6/XinJi-App/releases/latest/download/app-release.apk';
 
 const GUIDE_ITEMS = [
@@ -17,6 +18,29 @@ const GUIDE_ITEMS = [
  */
 const InstallApp: React.FC = () => {
   const [showGuide, setShowGuide] = useState(false);
+  const [apkUrl, setApkUrl] = useState(FALLBACK_APK_URL);
+  const [latestVersion, setLatestVersion] = useState('');
+
+  // 每次打开弹窗都拉一次 version.json，保证下载地址永远指向当前最新版本
+  useEffect(() => {
+    if (!showGuide) return;
+    let cancelled = false;
+    fetch(`/version.json?t=${Date.now()}`, { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: any) => {
+        if (cancelled || !data) return;
+        if (typeof data.download_url === 'string' && data.download_url) {
+          setApkUrl(data.download_url);
+        }
+        if (typeof data.version === 'string') setLatestVersion(data.version);
+      })
+      .catch(() => {
+        /* 拉取失败就用兜底地址 */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showGuide]);
 
   return (
     <>
@@ -64,13 +88,13 @@ const InstallApp: React.FC = () => {
             </ul>
 
             <a
-              href={APK_DOWNLOAD_URL}
+              href={apkUrl}
               target="_blank"
               rel="noopener noreferrer"
               className="mt-5 flex h-11 w-full items-center justify-center gap-2 rounded-full bg-gray-900 text-sm font-medium text-white active:scale-[0.98] dark:bg-gray-100 dark:text-gray-900"
             >
               <Download className="h-4 w-4" />
-              安卓下载
+              安卓下载{latestVersion ? ` v${latestVersion}` : ''}
             </a>
 
             <button
