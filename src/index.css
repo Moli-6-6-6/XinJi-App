@@ -12,10 +12,12 @@ html, body {
   color: hsl(222 47% 11%);
 }
 
-/* 根节点使用动态视口高度，避免软键盘弹起 / 长按时高度被写死导致布局塌陷 */
+/* 根节点跟随 body 的内容盒高度。
+   注意：body 上有安全区 padding，如果这里再写 min-height:100dvh，
+   两者相加会顶出视口，底部导航会被裁掉一半。 */
 #root {
   height: 100%;
-  min-height: 100dvh;
+  min-height: 0;
   display: flex;
   flex-direction: column;
 }
