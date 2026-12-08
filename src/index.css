@@ -296,3 +296,18 @@ textarea {
     0 1px 2px rgba(0, 0, 0, 0.6),
     0 0 10px rgba(0, 0, 0, 0.35);
 }
+
+/* 禁止所有 img 和 svg 的长按菜单及拖拽 */
+img, svg {
+  -webkit-touch-callout: none !important;
+  -webkit-user-select: none !important;
+  user-select: none !important;
+  pointer-events: none !important; /* 彻底变成幽灵 */
+}
+
+/* 保证输入框所在的父级容器没有长按干扰 */
+input, textarea {
+  -webkit-touch-callout: default !important;
+  -webkit-user-select: text !important;
+  user-select: text !important;
+}

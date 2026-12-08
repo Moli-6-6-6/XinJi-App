@@ -2,6 +2,7 @@ package com.xinjigongming.app;
 
 import android.graphics.Color;
 import android.os.Bundle;
+import android.webkit.WebView;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
@@ -23,5 +24,18 @@ public class MainActivity extends BridgeActivity {
                 WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
         controller.setAppearanceLightStatusBars(false);
         controller.setAppearanceLightNavigationBars(false);
+
+        // Android WebView 会绕过部分网页 CSS，直接为图片弹出系统长按菜单。
+        // 只在命中图片时消费长按；输入框仍可使用系统的选择、复制和粘贴。
+        WebView webView = getBridge().getWebView();
+        webView.setOnLongClickListener(v -> {
+            WebView.HitTestResult hitTestResult = webView.getHitTestResult();
+            if (hitTestResult == null) {
+                return false;
+            }
+            int type = hitTestResult.getType();
+            return type == WebView.HitTestResult.IMAGE_TYPE
+                    || type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE;
+        });
     }
 }

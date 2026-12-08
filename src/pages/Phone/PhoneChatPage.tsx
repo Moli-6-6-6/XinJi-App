@@ -1008,11 +1008,15 @@ export default function PhoneChatPage() {
           <button
             type="button"
             onClick={() => setShowActions((v) => !v)}
+            onContextMenu={(e) => e.preventDefault()}
             disabled={limitReached}
             className="pointer-events-auto flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-gray-300 text-gray-700 disabled:opacity-40"
             aria-label="更多"
           >
-            <Plus className="pointer-events-none select-none [-webkit-touch-callout:none] [-webkit-user-drag:none] h-5 w-5" />
+            <Plus
+              className="pointer-events-none select-none [-webkit-touch-callout:none] [-webkit-user-drag:none] h-5 w-5"
+              onContextMenu={(e) => e.preventDefault()}
+            />
           </button>
         </div>
         <input
