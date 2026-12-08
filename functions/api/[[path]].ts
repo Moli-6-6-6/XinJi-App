@@ -50,8 +50,8 @@ const COINS_PHONE = 1;
 const PHONE_DAILY_MESSAGE_LIMIT = 500;
 
 /**
- * 模型配置：优先读 Cloudflare 环境变量，缺失时回退到后台「API 设置」里保存的配置。
- * 这样即使某台环境没配环境变量，管理员在后台填的模型依然生效。
+ * 模型配置：优先使用后台「API 设置」里保存的配置（管理员填的就是准的），
+ * 数据库没有可用配置时再回退 Cloudflare 环境变量。
  */
 async function resolveChatConfig(
   env: any,
@@ -59,28 +59,7 @@ async function resolveChatConfig(
 ): Promise<{ base: string; key: string; model: string } | null> {
   const val = (v: any) => String(v || '').trim();
 
-  let key = '';
-  let base = '';
-  let model = '';
-  if (mode === 'phone') {
-    key = val(env.CHAT_API_KEY_PHONE);
-    base = val(env.CHAT_BASE_URL_PHONE || env.CHAT_BASE_URL);
-    model = val(env.CHAT_MODEL_PHONE);
-  } else if (mode === 'super') {
-    key = val(env.CHAT_API_KEY_SUPER);
-    base = val(env.CHAT_BASE_URL_SUP || env.CHAT_BASE_URL_SUPER || env.CHAT_BASE_URL);
-    model = val(env.CHAT_MODEL_SUPER);
-  } else {
-    key = val(env.CHAT_API_KEY_BASIC || env.CHAT_API_KEY);
-    base = val(env.CHAT_BASE_URL_BASIC || env.CHAT_BASE_URL);
-    model = val(env.CHAT_MODEL_BASIC);
-  }
-
-  if (key && base && model) {
-    return { base: base.replace(/\/+$/, ''), key, model };
-  }
-
-  // 环境变量不全 → 回退数据库里「当前使用中」的配置
+  // 1) 数据库里「当前使用中」的配置
   try {
     let row: any = await env.DB.prepare(
       'SELECT base_url, api_key, model FROM model_providers WHERE mode = ?1 AND is_active = 1 LIMIT 1',
@@ -104,10 +83,28 @@ async function resolveChatConfig(
     console.error('[chat config] 读取数据库配置失败', err);
   }
 
-  console.error('[chat config] 模型未配置', {
-    mode,
-    env: { key: Boolean(key), base: Boolean(base), model: Boolean(model) },
-  });
+  // 2) 环境变量兜底
+  let key = '';
+  let base = '';
+  let model = '';
+  if (mode === 'phone') {
+    key = val(env.CHAT_API_KEY_PHONE);
+    base = val(env.CHAT_BASE_URL_PHONE || env.CHAT_BASE_URL);
+    model = val(env.CHAT_MODEL_PHONE);
+  } else if (mode === 'super') {
+    key = val(env.CHAT_API_KEY_SUPER);
+    base = val(env.CHAT_BASE_URL_SUP || env.CHAT_BASE_URL_SUPER || env.CHAT_BASE_URL);
+    model = val(env.CHAT_MODEL_SUPER);
+  } else {
+    key = val(env.CHAT_API_KEY_BASIC || env.CHAT_API_KEY);
+    base = val(env.CHAT_BASE_URL_BASIC || env.CHAT_BASE_URL);
+    model = val(env.CHAT_MODEL_BASIC);
+  }
+  if (key && base && model) {
+    return { base: base.replace(/\/+$/, ''), key, model };
+  }
+
+  console.error('[chat config] 模型未配置', { mode });
   return null;
 }
 // 成本口径：DeepSeek 官方 API，30 条上下文窗口，约 4000 输入 + 170 输出 tokens
