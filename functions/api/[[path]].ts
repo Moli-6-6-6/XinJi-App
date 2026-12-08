@@ -2383,6 +2383,14 @@ async function handleChatSync(request: Request, env: any, user: any, characterId
   const summarizedBefore = String(summaryRow?.created_at || '');
 
   const stmts: any[] = [];
+  // 导出过的会话：早于导出时间的旧消息不再回传，避免删掉的内容又被同步回来
+  const exportRow: any = await env.DB.prepare(
+    'SELECT exported_at FROM chat_exports WHERE user_id = ?1 AND chat_id = ?2',
+  )
+    .bind(user.id, chatId)
+    .first()
+    .catch(() => null);
+  const exportedBefore = String(exportRow?.exported_at || '');
   for (const r of rows) {
     // 系统摘要消息不随前端同步删除，否则前情提要会丢失
     if (r.role === 'system') continue;
@@ -2398,6 +2406,8 @@ async function handleChatSync(request: Request, env: any, user: any, characterId
     const createdAt = String(m?.createdAt || now);
     // 已压缩进摘要的旧对话不重复插入
     if (summarizedBefore && createdAt <= summarizedBefore) continue;
+    // 已导出的旧对话也不再回传
+    if (exportedBefore && createdAt <= exportedBefore) continue;
     if (!existMap.has(id)) {
       stmts.push(
         env.DB.prepare(
@@ -2456,8 +2466,25 @@ async function handleChatExport(env: any, user: any, characterId: string, channe
   // 隐私：导出后彻底删除该会话
   await env.DB.prepare('DELETE FROM chat_messages WHERE chat_id = ?1').bind(chatId).run();
   await env.DB.prepare('DELETE FROM chats WHERE id = ?1').bind(chatId).run();
+  // 记一笔「已导出」，防止前端下次同步把旧消息又传回来
+  await env.DB.prepare(
+    'INSERT INTO chat_exports (user_id, chat_id, exported_at) VALUES (?1,?2,?3) ON CONFLICT(user_id, chat_id) DO UPDATE SET exported_at = excluded.exported_at',
+  )
+    .bind(user.id, chatId, new Date().toISOString())
+    .run();
 
-  return json({ ok: true, coins: balance - EXPORT_COST, cost: EXPORT_COST, count: list.length, text: transcript });
+  return json({
+    ok: true,
+    coins: balance - EXPORT_COST,
+    cost: EXPORT_COST,
+    count: list.length,
+    text: transcript,
+    messages: list.map((r) => ({
+      role: r.role,
+      content: readableForExport(r.content),
+      createdAt: r.created_at,
+    })),
+  });
 }
 
 async function handleChatDelete(env: any, user: any, characterId: string, channel = 'chat') {  const chatId = chatIdOf(user.id, characterId, channel);

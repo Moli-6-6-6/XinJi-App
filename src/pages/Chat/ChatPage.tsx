@@ -21,6 +21,7 @@ import {
   ImagePlus,
   Smartphone,
   Link2 as LinkIcon,
+  Download,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { characterApi, extractErrorMessage } from '@client/src/api/index';
@@ -257,6 +258,9 @@ const ChatPage: React.FC = () => {
   // 分享链接
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkText, setLinkText] = useState('');
+  // 导出聊天记录
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [chatMode, setChatMode] = useState<'basic' | 'thinking'>(
     (localStorage.getItem('chat_mode') as 'basic' | 'thinking') || 'basic'
   );
@@ -962,6 +966,46 @@ const ChatPage: React.FC = () => {
         toast.info('上下文较长，系统正在自动压缩，请稍后再试');
       }
       throw err;
+    }
+  };
+
+  const handleExportChat = async () => {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const res = await fetch(`/api/chats/${encodeURIComponent(String(characterId))}/export`, {
+        method: 'POST',
+        credentials: 'same-origin',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.message || '导出失败');
+      const payload = {
+        app: '心迹共鸣',
+        version: 1,
+        character: character?.name || '',
+        characterId,
+        exportedAt: new Date().toISOString(),
+        messageCount: data.count || 0,
+        messages: data.messages || [],
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], {
+        type: 'application/json;charset=utf-8',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `聊天记录-${character?.name || '角色'}-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setExportOpen(false);
+      void refreshUser();
+      toast.success(`已导出 ${data.count || 0} 条（扣除 ${data.cost || 500} 币）`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '导出失败');
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -2201,6 +2245,15 @@ const ChatPage: React.FC = () => {
                     setLinkOpen(true);
                   },
                 },
+                {
+                  key: 'export',
+                  label: '导出记录',
+                  icon: Download,
+                  onClick: () => {
+                    setShowActions(false);
+                    setExportOpen(true);
+                  },
+                },
                 ...(user?.role === 'admin'
                   ? [
                       {
@@ -2265,6 +2318,38 @@ const ChatPage: React.FC = () => {
             >
               发送
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* 导出聊天记录 */}
+      {exportOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-6">
+          <div className="w-full max-w-sm rounded-2xl bg-white p-5">
+            <h3 className="mb-3 text-center text-base font-bold text-gray-900">导出聊天记录</h3>
+            <div className="space-y-2 rounded-xl bg-gray-50 p-3 text-xs leading-5 text-gray-600">
+              <p>· 每次导出消耗 <span className="font-semibold text-red-500">500 共鸣币</span></p>
+              <p>· 导出为 JSON 文件，可直接导入其他软件或自行分析</p>
+              <p>· 为保护隐私，导出成功后服务器会<span className="font-semibold text-red-500">彻底删除</span>这段聊天记录</p>
+              <p>· 删除后无法恢复，请确认后再导出</p>
+            </div>
+            <div className="mt-4 flex gap-3">
+              <button
+                type="button"
+                onClick={() => setExportOpen(false)}
+                className="h-11 flex-1 rounded-full bg-gray-100 text-sm font-medium text-gray-600 active:scale-[0.98]"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={exporting}
+                onClick={() => void handleExportChat()}
+                className="h-11 flex-1 rounded-full bg-black text-sm font-medium text-white active:scale-[0.98] disabled:opacity-60"
+              >
+                {exporting ? '导出中…' : '确认导出'}
+              </button>
+            </div>
           </div>
         </div>
       )}
