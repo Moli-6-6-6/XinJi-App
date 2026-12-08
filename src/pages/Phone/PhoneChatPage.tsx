@@ -472,7 +472,7 @@ export default function PhoneChatPage() {
         <button
           type="button"
           aria-label="更多"
-          onClick={() => setMenuOpen(true)}
+          onClick={() => navigate(`/phone/${characterId}/settings`)}
           className="rounded-full p-1.5 text-gray-700"
         >
           <MoreHorizontal className="h-6 w-6" />
@@ -649,10 +649,6 @@ export default function PhoneChatPage() {
                 {item.label}
               </button>
             ))}
-          </div>
-
-          <div className="mt-3 rounded-xl bg-white px-3 py-2.5">
-            <p className="text-[11px] leading-5 text-gray-500">使用说明：{PHONE_USAGE_NOTE}</p>
           </div>
         </div>
       )}

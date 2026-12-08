@@ -27,6 +27,7 @@ import CharacterEditPage from './pages/Admin/CharacterEditPage';
 import InvitationPage from './pages/Admin/InvitationPage';
 import ChatPage from './pages/Chat/ChatPage';
 import PhoneChatPage from './pages/Phone/PhoneChatPage';
+import PhoneChatSettingsPage from './pages/Phone/PhoneChatSettingsPage';
 import CreatePostPage from './pages/Community/CreatePostPage';
 import AdminAlert from './components/AdminAlert';
 import UserNoticeGate from './components/UserNoticeGate';
@@ -302,6 +303,7 @@ const App = () => {
       <Route path="/chat/:id" element={<ChatPage />} />
       <Route path="/chat/:characterId" element={<ChatPage />} />
       <Route path="/phone/:characterId" element={<PhoneChatPage />} />
+      <Route path="/phone/:characterId/settings" element={<PhoneChatSettingsPage />} />
       <Route path="/create" element={<RequireAuth><CharacterEditPage /></RequireAuth>} />
       <Route path="/profile/edit" element={<EditProfilePage />} />
       <Route path="/recharge" element={<RechargePage />} />
