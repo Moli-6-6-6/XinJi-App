@@ -49,51 +49,66 @@ const COINS_SUPER = 3;
 const COINS_PHONE = 1;
 const PHONE_DAILY_MESSAGE_LIMIT = 500;
 
-/** 统一从 Cloudflare 环境变量读取模型配置，不再使用数据库里管理员填写的 Key */
-function resolveChatConfig(
+/**
+ * 模型配置：优先读 Cloudflare 环境变量，缺失时回退到后台「API 设置」里保存的配置。
+ * 这样即使某台环境没配环境变量，管理员在后台填的模型依然生效。
+ */
+async function resolveChatConfig(
   env: any,
   mode: 'basic' | 'super' | 'phone',
-): { base: string; key: string; model: string } | null {
+): Promise<{ base: string; key: string; model: string } | null> {
   const val = (v: any) => String(v || '').trim();
+
+  let key = '';
+  let base = '';
+  let model = '';
   if (mode === 'phone') {
-    const key = val(env.CHAT_API_KEY_PHONE);
-    const base = val(env.CHAT_BASE_URL_PHONE || env.CHAT_BASE_URL).replace(/\/+$/, '');
-    const model = val(env.CHAT_MODEL_PHONE) || 'deepseek-flash';
-    if (!key || !base) {
-      console.error('[chat config] 手机模式环境变量缺失', {
-        CHAT_API_KEY_PHONE: Boolean(key),
-        CHAT_BASE_URL: Boolean(base),
-      });
-      return null;
+    key = val(env.CHAT_API_KEY_PHONE);
+    base = val(env.CHAT_BASE_URL_PHONE || env.CHAT_BASE_URL);
+    model = val(env.CHAT_MODEL_PHONE);
+  } else if (mode === 'super') {
+    key = val(env.CHAT_API_KEY_SUPER);
+    base = val(env.CHAT_BASE_URL_SUP || env.CHAT_BASE_URL_SUPER || env.CHAT_BASE_URL);
+    model = val(env.CHAT_MODEL_SUPER);
+  } else {
+    key = val(env.CHAT_API_KEY_BASIC || env.CHAT_API_KEY);
+    base = val(env.CHAT_BASE_URL_BASIC || env.CHAT_BASE_URL);
+    model = val(env.CHAT_MODEL_BASIC);
+  }
+
+  if (key && base && model) {
+    return { base: base.replace(/\/+$/, ''), key, model };
+  }
+
+  // 环境变量不全 → 回退数据库里「当前使用中」的配置
+  try {
+    let row: any = await env.DB.prepare(
+      'SELECT base_url, api_key, model FROM model_providers WHERE mode = ?1 AND is_active = 1 LIMIT 1',
+    )
+      .bind(mode)
+      .first();
+    if (!row && mode === 'phone') {
+      row = await env.DB.prepare(
+        "SELECT base_url, api_key, model FROM model_providers WHERE mode = 'basic' AND is_active = 1 LIMIT 1",
+      ).first();
     }
-    return { base, key, model };
-  }
-  if (mode === 'super') {
-    const key = val(env.CHAT_API_KEY_SUPER);
-    const base = val(env.CHAT_BASE_URL_SUP || env.CHAT_BASE_URL_SUPER).replace(/\/+$/, '');
-    const model = val(env.CHAT_MODEL_SUPER);
-    if (!key || !base || !model) {
-      console.error('[chat config] 超级模式环境变量缺失', {
-        CHAT_API_KEY_SUPER: Boolean(key),
-        CHAT_BASE_URL_SUP: Boolean(base),
-        CHAT_MODEL_SUPER: Boolean(model),
-      });
-      return null;
+    if (row) {
+      const dbBase = val(row.base_url).replace(/\/+$/, '');
+      const dbKey = val(row.api_key);
+      const dbModel = val(row.model);
+      if (dbBase && dbKey && dbModel) {
+        return { base: dbBase, key: dbKey, model: dbModel };
+      }
     }
-    return { base, key, model };
+  } catch (err) {
+    console.error('[chat config] 读取数据库配置失败', err);
   }
-  const key = val(env.CHAT_API_KEY_BASIC);
-  const base = val(env.CHAT_BASE_URL_BASIC || env.CHAT_BASE_URL).replace(/\/+$/, '');
-  const model = val(env.CHAT_MODEL_BASIC);
-  if (!key || !base || !model) {
-    console.error('[chat config] 普通模式环境变量缺失', {
-      CHAT_API_KEY_BASIC: Boolean(key),
-      CHAT_BASE_URL: Boolean(base),
-      CHAT_MODEL_BASIC: Boolean(model),
-    });
-    return null;
-  }
-  return { base, key, model };
+
+  console.error('[chat config] 模型未配置', {
+    mode,
+    env: { key: Boolean(key), base: Boolean(base), model: Boolean(model) },
+  });
+  return null;
 }
 // 成本口径：DeepSeek 官方 API，30 条上下文窗口，约 4000 输入 + 170 输出 tokens
 const COST_BASIC = 0.009;
@@ -1095,7 +1110,7 @@ async function handleChat(request: Request, env: any, ctx?: any) {
     }
   }
 
-  const cfg = resolveChatConfig(env, mode);
+  const cfg = await resolveChatConfig(env, mode);
   if (!cfg) return fail('服务端模型未配置，请稍后再试', 500);
   const { base, key, model } = cfg;
 
@@ -1414,7 +1429,7 @@ async function handlePhoneProactive(request: Request, env: any) {
   const characterId = String(body?.characterId || '').trim();
   if (!characterId) return fail('缺少角色');
 
-  const cfg = resolveChatConfig(env, 'phone');
+  const cfg = await resolveChatConfig(env, 'phone');
   if (!cfg) return fail('服务端模型未配置，请稍后再试', 500);
   const { base, key, model } = cfg;
 
@@ -1516,7 +1531,7 @@ async function maybeCompressChatMemory(env: any, userId: string, characterId: st
   if (oldRows.length < 20) return;
 
   // 3. 记忆压缩复用普通模式的环境变量配置
-  const cfg = resolveChatConfig(env, 'basic');
+  const cfg = await resolveChatConfig(env, 'basic');
   if (!cfg) return;
   const { base, key, model } = cfg;
 
