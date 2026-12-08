@@ -123,7 +123,7 @@ export default function PhoneChatPage() {
 
   const [character, setCharacter] = useState<Character | null>(null);
   const [messages, setMessages] = useState<PhoneMessage[]>([]);
-  const [input, setInput] = useState('');
+  const [inputValue, setInputValue] = useState('');
   const [sending, setSending] = useState(false);
   const [typing, setTyping] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -156,6 +156,7 @@ export default function PhoneChatPage() {
   const todayCountRef = useRef(0);
   const listRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const isComposingRef = useRef(false);
   const userRef = useRef(user);
   const characterRef = useRef<Character | null>(null);
   const proactiveRef = useRef(false);
@@ -168,16 +169,6 @@ export default function PhoneChatPage() {
       const el = listRef.current;
       if (el) el.scrollTop = el.scrollHeight;
     }, 60);
-  };
-
-  const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const cursorPosition = e.target.selectionStart;
-    setInput(e.target.value);
-    requestAnimationFrame(() => {
-      if (inputRef.current) {
-        inputRef.current.setSelectionRange(cursorPosition, cursorPosition);
-      }
-    });
   };
 
   // 键盘弹起时把输入栏顶上来（原生端 insetsHandling 已关闭，必须自己收）
@@ -495,7 +486,7 @@ export default function PhoneChatPage() {
     };
     const withUser = [...messages, userMsg];
     setMessages(withUser);
-    setInput('');
+    setInputValue('');
     markActive();
     scrollToBottom();
     try {
@@ -653,7 +644,7 @@ export default function PhoneChatPage() {
     const target = messages[userIdx];
     const next = messages.slice(0, userIdx);
     setMessages(next);
-    setInput(toReadable(target.content));
+    setInputValue(toReadable(target.content));
     void saveMessages(next);
     setActionTarget(null);
     toast.success('已回溯，消息已放回输入框');
@@ -1027,14 +1018,23 @@ export default function PhoneChatPage() {
         <input
           ref={inputRef}
           type="text"
-          value={input}
-          onChange={handleInputChange}
+          value={inputValue}
+          onCompositionStart={() => { isComposingRef.current = true; }}
+          onCompositionEnd={(e) => {
+            isComposingRef.current = false;
+            setInputValue(e.currentTarget.value);
+          }}
+          onChange={(e) => {
+            if (!isComposingRef.current) {
+              setInputValue(e.target.value);
+            }
+          }}
           onFocus={() => scrollToBottom()}
           disabled={limitReached}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
               e.preventDefault();
-              void sendMessage(input);
+              void sendMessage(inputValue);
             }
           }}
           className="flex-1 w-full min-w-0 bg-transparent p-0 m-0 h-[24px] leading-[24px] outline-none focus:ring-0 border-none text-base"
@@ -1043,8 +1043,8 @@ export default function PhoneChatPage() {
         <div className="shrink-0">
           <button
             type="button"
-            onClick={() => void sendMessage(input)}
-            disabled={sending || limitReached || !input.trim()}
+            onClick={() => void sendMessage(inputValue)}
+            disabled={sending || limitReached || !inputValue.trim()}
             className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#07c160] text-white disabled:opacity-40"
             aria-label="发送"
           >
