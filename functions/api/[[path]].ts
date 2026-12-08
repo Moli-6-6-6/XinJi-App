@@ -48,6 +48,53 @@ const COINS_BASIC = 2;
 const COINS_SUPER = 3;
 const COINS_PHONE = 1;
 const PHONE_DAILY_MESSAGE_LIMIT = 500;
+
+/** 统一从 Cloudflare 环境变量读取模型配置，不再使用数据库里管理员填写的 Key */
+function resolveChatConfig(
+  env: any,
+  mode: 'basic' | 'super' | 'phone',
+): { base: string; key: string; model: string } | null {
+  const val = (v: any) => String(v || '').trim();
+  if (mode === 'phone') {
+    const key = val(env.CHAT_API_KEY_PHONE);
+    const base = val(env.CHAT_BASE_URL_PHONE || env.CHAT_BASE_URL).replace(/\/+$/, '');
+    const model = val(env.CHAT_MODEL_PHONE) || 'deepseek-flash';
+    if (!key || !base) {
+      console.error('[chat config] 手机模式环境变量缺失', {
+        CHAT_API_KEY_PHONE: Boolean(key),
+        CHAT_BASE_URL: Boolean(base),
+      });
+      return null;
+    }
+    return { base, key, model };
+  }
+  if (mode === 'super') {
+    const key = val(env.CHAT_API_KEY_SUPER);
+    const base = val(env.CHAT_BASE_URL_SUP || env.CHAT_BASE_URL_SUPER).replace(/\/+$/, '');
+    const model = val(env.CHAT_MODEL_SUPER);
+    if (!key || !base || !model) {
+      console.error('[chat config] 超级模式环境变量缺失', {
+        CHAT_API_KEY_SUPER: Boolean(key),
+        CHAT_BASE_URL_SUP: Boolean(base),
+        CHAT_MODEL_SUPER: Boolean(model),
+      });
+      return null;
+    }
+    return { base, key, model };
+  }
+  const key = val(env.CHAT_API_KEY_BASIC);
+  const base = val(env.CHAT_BASE_URL_BASIC || env.CHAT_BASE_URL).replace(/\/+$/, '');
+  const model = val(env.CHAT_MODEL_BASIC);
+  if (!key || !base || !model) {
+    console.error('[chat config] 普通模式环境变量缺失', {
+      CHAT_API_KEY_BASIC: Boolean(key),
+      CHAT_BASE_URL: Boolean(base),
+      CHAT_MODEL_BASIC: Boolean(model),
+    });
+    return null;
+  }
+  return { base, key, model };
+}
 // 成本口径：DeepSeek 官方 API，30 条上下文窗口，约 4000 输入 + 170 输出 tokens
 const COST_BASIC = 0.009;
 const COST_SUPER = 0.009;
@@ -899,19 +946,9 @@ async function handleChat(request: Request, env: any, ctx?: any) {
     }
   }
 
-  let dbCfg: any = await env.DB.prepare(
-    'SELECT base_url, api_key, model FROM model_providers WHERE mode = ?1 AND is_active = 1 LIMIT 1',
-  ).bind(mode).first();
-  // 手机模式还没单独配置时，退回普通模式的配置，保证功能可用
-  if (!dbCfg && mode === 'phone') {
-    dbCfg = await env.DB.prepare(
-      "SELECT base_url, api_key, model FROM model_providers WHERE mode = 'basic' AND is_active = 1 LIMIT 1",
-    ).first();
-  }
-  const base = String(dbCfg?.base_url || env.CHAT_BASE_URL || '').replace(/\/+$/, '');
-  const key = dbCfg?.api_key || env.CHAT_API_KEY;
-  const model = dbCfg?.model || (mode === 'super' ? env.CHAT_MODEL_SUPER : env.CHAT_MODEL_BASIC);
-  if (!base || !key || !model) return fail('服务端模型未配置，请联系管理员', 500);
+  const cfg = resolveChatConfig(env, mode);
+  if (!cfg) return fail('服务端模型未配置，请稍后再试', 500);
+  const { base, key, model } = cfg;
 
   // 余额校验：以服务端 users.coins 为准
   const cost = mode === 'super' ? COINS_SUPER : mode === 'phone' ? COINS_PHONE : COINS_BASIC;
@@ -1207,20 +1244,9 @@ async function handlePhoneProactive(request: Request, env: any) {
   const characterId = String(body?.characterId || '').trim();
   if (!characterId) return fail('缺少角色');
 
-  let cfg: any = await env.DB.prepare(
-    'SELECT base_url, api_key, model FROM model_providers WHERE mode = ?1 AND is_active = 1 LIMIT 1',
-  )
-    .bind('phone')
-    .first();
-  if (!cfg) {
-    cfg = await env.DB.prepare(
-      "SELECT base_url, api_key, model FROM model_providers WHERE mode = 'basic' AND is_active = 1 LIMIT 1",
-    ).first();
-  }
-  const base = String(cfg?.base_url || env.CHAT_BASE_URL || '').replace(/\/+$/, '');
-  const key = cfg?.api_key || env.CHAT_API_KEY;
-  const model = cfg?.model || env.CHAT_MODEL_BASIC;
-  if (!base || !key || !model) return fail('服务端模型未配置，请联系管理员', 500);
+  const cfg = resolveChatConfig(env, 'phone');
+  if (!cfg) return fail('服务端模型未配置，请稍后再试', 500);
+  const { base, key, model } = cfg;
 
   const ch: any = await env.DB.prepare(
     'SELECT name, personality, appearance, background FROM characters WHERE id = ?1',
@@ -1318,14 +1344,10 @@ async function maybeCompressChatMemory(env: any, userId: string, characterId: st
   const oldRows: any[] = oldRes.results || [];
   if (oldRows.length < 20) return;
 
-  // 3. 复用 basic 模式的模型配置（项目里即 deepseek-flash）
-  const cfg: any = await env.DB.prepare(
-    "SELECT base_url, api_key, model FROM model_providers WHERE mode = 'basic' AND is_active = 1 LIMIT 1",
-  ).first();
-  const base = String(cfg?.base_url || env.CHAT_BASE_URL || '').replace(/\/+$/, '');
-  const key = cfg?.api_key || env.CHAT_API_KEY;
-  const model = cfg?.model || env.CHAT_MODEL_BASIC || 'deepseek-flash';
-  if (!base || !key) return;
+  // 3. 记忆压缩复用普通模式的环境变量配置
+  const cfg = resolveChatConfig(env, 'basic');
+  if (!cfg) return;
+  const { base, key, model } = cfg;
 
   const historyText = oldRows
     .map((r: any) => `${r.role === 'assistant' ? '角色' : '用户'}：${String(r.content || '').slice(0, 500)}`)
@@ -1377,12 +1399,6 @@ async function maybeCompressChatMemory(env: any, userId: string, characterId: st
 }
 
 // ---------- 模型配置（管理员）----------
-const maskApiKey = (k: string): string => {
-  if (!k) return '';
-  if (k.length <= 8) return '****';
-  return `${k.slice(0, 4)}****${k.slice(-4)}`;
-};
-
 async function handleModelProviders(env: any) {
   const { results } = await env.DB.prepare(
     'SELECT id, name, mode, base_url, api_key, model, is_active, created_at, updated_at FROM model_providers ORDER BY mode, created_at DESC',
@@ -1393,7 +1409,6 @@ async function handleModelProviders(env: any) {
     mode: r.mode,
     baseUrl: r.base_url,
     hasKey: Boolean(r.api_key),
-    apiKeyMasked: maskApiKey(r.api_key),
     model: r.model,
     isActive: r.is_active === 1,
     createdAt: r.created_at,
