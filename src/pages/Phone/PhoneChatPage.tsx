@@ -41,6 +41,7 @@ function formatTimeLabel(iso: string): string {
 
 const TRANSFER_PREFIX = '[[transfer]]';
 const FILE_PREFIX = '[[file]]';
+const NOTICE_PREFIX = '[[notice]]';
 
 function parseTransfer(content: string): { amount: string; note: string } | null {
   if (content.startsWith(TRANSFER_PREFIX)) {
@@ -60,6 +61,8 @@ function parseFile(content: string): { name: string; size: string } | null {
   const [name, size] = content.slice(FILE_PREFIX.length).split('|');
   return { name: name || '文件', size: size || '' };
 }
+
+const isNotice = (content: string) => content.startsWith(NOTICE_PREFIX);
 
 /** 把带标记的消息转成模型能读的文字 */
 function toReadable(content: string): string {
@@ -327,7 +330,21 @@ export default function PhoneChatPage() {
     try {
       const reply = await callApi(toReadable(content));
       const finalList = await revealReplies(reply, withUser);
-      await saveMessages(finalList);
+      // 转账：角色收款后补一条收款记录
+      let toSave = finalList;
+      if (kind === 'transfer') {
+        await delay(500);
+        const notice: PhoneMessage = {
+          id: `pm-${Date.now()}-notice`,
+          role: 'assistant',
+          content: `${NOTICE_PREFIX}「${character?.name || '对方'}」已收款`,
+          createdAt: nowIso(),
+        };
+        toSave = [...finalList, notice];
+        setMessages(toSave);
+        scrollToBottom();
+      }
+      await saveMessages(toSave);
       void refreshUser();
     } catch (err) {
       const message = err instanceof Error ? err.message : '发送失败';
@@ -350,6 +367,7 @@ export default function PhoneChatPage() {
 
   const name = character?.name || '对方';
   const avatar = String(character?.portraitUrl || character?.imageUrl || '');
+  const userAvatar = String(user?.avatarUrl || '');
 
   return (
     <div className="fixed inset-0 flex flex-col bg-[#ededed]" style={{ paddingBottom: kbHeight }}>
@@ -443,60 +461,81 @@ export default function PhoneChatPage() {
                   {formatTimeLabel(m.createdAt)}
                 </div>
               )}
-              <div className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-                {m.role === 'assistant' && (
-                  <div className="mr-2 h-9 w-9 shrink-0 overflow-hidden rounded bg-white">
-                    {avatar ? (
-                      <img src={avatar} alt="" className="h-full w-full object-cover" />
-                    ) : null}
-                  </div>
-                )}
+              {isNotice(m.content) ? (
+                <div className="my-1 text-center text-[11px] text-gray-400">
+                  {m.content.slice(NOTICE_PREFIX.length)}
+                </div>
+              ) : (
+                <div className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                  {m.role === 'assistant' && (
+                    <div className="mr-2 h-10 w-10 shrink-0 overflow-hidden rounded bg-white">
+                      {avatar ? (
+                        <img src={avatar} alt="" className="h-full w-full object-cover" />
+                      ) : null}
+                    </div>
+                  )}
 
-                {transfer ? (
-                  <div
-                    className="w-[230px] overflow-hidden rounded-lg bg-[#f8c88a]"
-                    style={{ backgroundColor: 'rgba(250, 157, 59, 0.35)' }}
-                  >
-                    <div className="flex items-center gap-3 px-3 pt-3.5">
-                      <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-2 border-[#fa9d3b] text-[#fa9d3b]">
-                        <Check className="h-6 w-6" strokeWidth={3} />
+                  {transfer ? (
+                    <div
+                      className="w-[238px] overflow-hidden rounded-[6px]"
+                      style={{ backgroundColor: '#f5c391' }}
+                    >
+                      <div className="flex items-center gap-3 px-3.5 pb-1 pt-3.5">
+                        <div
+                          className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border-[3px]"
+                          style={{ borderColor: '#f0a45a', color: '#f0a45a' }}
+                        >
+                          <Check className="h-7 w-7" strokeWidth={3} />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-[17px] font-normal leading-6 text-[#4a4a4a]">
+                            ¥{transfer.amount}
+                          </p>
+                          <p className="text-[15px] leading-5 text-[#8a8a8a]">
+                            {m.role === 'user' ? '已被接收' : '已收款'}
+                          </p>
+                        </div>
                       </div>
-                      <div className="min-w-0 flex-1">
-                        <p className="text-lg font-semibold leading-6 text-gray-800">
-                          ¥{transfer.amount}
-                        </p>
-                        <p className="text-sm text-gray-600">
-                          {m.role === 'user' ? '已被接收' : '已收款'}
-                        </p>
+                      <p className="truncate px-3.5 pb-2 pt-2 text-[12px] text-[#9a9a9a]">
+                        转账{transfer.note ? ` · ${transfer.note}` : ''}
+                      </p>
+                    </div>
+                  ) : file ? (
+                    <div className="w-[210px] overflow-hidden rounded-lg bg-white">
+                      <div className="flex items-center gap-2 px-3 py-3">
+                        <FileText className="h-8 w-8 shrink-0 text-[#4a90e2]" />
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-[13px] text-gray-900">{file.name}</p>
+                          <p className="text-[11px] text-gray-400">{file.size}</p>
+                        </div>
+                      </div>
+                      <div className="border-t border-gray-100 px-3 py-1 text-[11px] text-gray-400">
+                        文件
                       </div>
                     </div>
-                    <p className="truncate px-3 pb-2 pt-3 text-xs text-gray-500">
-                      {transfer.note ? `转账 · ${transfer.note}` : '转账'}
-                    </p>
-                  </div>
-                ) : file ? (
-                  <div className="w-[210px] overflow-hidden rounded-lg bg-white">
-                    <div className="flex items-center gap-2 px-3 py-3">
-                      <FileText className="h-8 w-8 shrink-0 text-[#4a90e2]" />
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-[13px] text-gray-900">{file.name}</p>
-                        <p className="text-[11px] text-gray-400">{file.size}</p>
-                      </div>
+                  ) : (
+                    <div
+                      className={`max-w-[72%] whitespace-pre-wrap break-words rounded-lg px-3 py-2 text-[15px] leading-6 ${
+                        m.role === 'user' ? 'bg-[#95ec69] text-gray-900' : 'bg-white text-gray-900'
+                      }`}
+                    >
+                      {m.content}
                     </div>
-                    <div className="border-t border-gray-100 px-3 py-1 text-[11px] text-gray-400">
-                      文件
+                  )}
+
+                  {m.role === 'user' && (
+                    <div className="ml-2 h-10 w-10 shrink-0 overflow-hidden rounded bg-white">
+                      {userAvatar ? (
+                        <img src={userAvatar} alt="" className="h-full w-full object-cover" />
+                      ) : (
+                        <div className="flex h-full w-full items-center justify-center bg-[#95ec69] text-sm font-medium text-gray-700">
+                          {String(user?.nickname || '我').slice(0, 1)}
+                        </div>
+                      )}
                     </div>
-                  </div>
-                ) : (
-                  <div
-                    className={`max-w-[72%] whitespace-pre-wrap break-words rounded-lg px-3 py-2 text-[15px] leading-6 ${
-                      m.role === 'user' ? 'bg-[#95ec69] text-gray-900' : 'bg-white text-gray-900'
-                    }`}
-                  >
-                    {m.content}
-                  </div>
-                )}
-              </div>
+                  )}
+                </div>
+              )}
             </React.Fragment>
           );
         })}

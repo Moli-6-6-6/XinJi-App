@@ -777,7 +777,8 @@ async function handleChat(request: Request, env: any, ctx?: any) {
             .replace(/^\[\[transfer\]\]([^|]*)\|?(.*)$/, (_s: string, amt: string, note: string) =>
               `[转账 ${amt} 元${note ? `，备注：${note}` : ''}]`,
             )
-            .replace(/^\[\[file\]\]([^|]*)\|?(.*)$/, (_s: string, fname: string) => `[发送了文件：${fname}]`),
+            .replace(/^\[\[file\]\]([^|]*)\|?(.*)$/, (_s: string, fname: string) => `[发送了文件：${fname}]`)
+            .replace(/^\[\[notice\]\](.*)$/, (_s: string, text: string) => text),
         }));
     }
 
