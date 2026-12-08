@@ -356,7 +356,10 @@ export default function PhoneChatPage() {
         max_tokens: 256,
         messages: [
           { role: 'system', content: buildPersona() },
-          { role: 'user', content: text },
+          {
+            role: 'user',
+            content: `${text}\n\n（写作要求，不必回应这一行：这次回 2~3 条短消息，用 || 分隔，总字数 50~80 字。）`,
+          },
         ],
       }),
     });
