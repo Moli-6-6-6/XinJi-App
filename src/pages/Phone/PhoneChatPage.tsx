@@ -155,7 +155,7 @@ export default function PhoneChatPage() {
   const [limitReached, setLimitReached] = useState(false);
   const todayCountRef = useRef(0);
   const listRef = useRef<HTMLDivElement | null>(null);
-  const inputRef = useRef<HTMLInputElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const isComposingRef = useRef(false);
   const userRef = useRef(user);
   const characterRef = useRef<Character | null>(null);
@@ -1035,33 +1035,36 @@ export default function PhoneChatPage() {
             />
           </button>
         </div>
-        <input
+        <textarea
           ref={inputRef}
-          type="text"
+          rows={1}
           value={inputValue}
-          onCompositionStart={() => { isComposingRef.current = true; }}
-          onCompositionEnd={(e) => {
-            isComposingRef.current = false;
-            setInputValue(e.currentTarget.value);
-          }}
           onChange={(e) => {
-            if (!isComposingRef.current) {
-              setInputValue(e.target.value);
-            }
+            // 不做输入法合成拦截：部分安卓输入法不会触发 compositionend，会导致「打不出字」
+            setInputValue(e.target.value);
+            const el = e.currentTarget;
+            el.style.height = 'auto';
+            el.style.height = `${Math.min(el.scrollHeight, 96)}px`;
           }}
           onFocus={() => scrollToBottom()}
           disabled={limitReached}
           onKeyDown={(e) => {
-            if (e.key === 'Enter') {
+            if (e.key === 'Enter' && !e.shiftKey) {
+              // 输入法正在合成（选词）时不发送
+              if (e.nativeEvent.isComposing) return;
               e.preventDefault();
               void sendMessage(inputValue);
             }
           }}
-          className="flex-1 w-full min-w-0 bg-transparent p-0 m-0 h-[24px] leading-[24px] outline-none focus:ring-0 border-none text-base"
+          className="flex-1 w-full min-w-0 resize-none overflow-y-auto bg-transparent p-0 m-0 leading-[24px] outline-none focus:ring-0 border-none text-base"
+          style={{ maxHeight: 96 }}
           placeholder="自由输入..."
           autoComplete="off"
           autoCorrect="off"
           autoCapitalize="off"
+          enterKeyHint="send"
+          name={`xj-chat-${Math.random().toString(36).slice(2)}`}
+          data-form-type="other"
           spellCheck={false}
         />
         <div className="shrink-0">
