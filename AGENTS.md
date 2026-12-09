@@ -62,3 +62,9 @@ npx wrangler@3 pages deploy dist --project-name xinji --branch main --commit-dir
 ```
 
 鏁版嵁搴撹縼绉伙細`migrations/*.sql`锛岀敤 `wrangler d1 execute xinji-db --remote --file=...`
+
+## 六、改动函数返回值时必须清点字段
+- 往 mapper（rowToCharacter / columnsToCharacter / XXXPayload）加字段时，**禁止用整段替换**，只能插入新行。
+- 改完立刻比对：加之前有哪些字段，加之后一个都不能少（opening / voice / showXxx 这类最容易漏）。
+- 涉及「保存」链路时，先确认表单能读到原值，再点保存；否则空值会写回数据库。
+
