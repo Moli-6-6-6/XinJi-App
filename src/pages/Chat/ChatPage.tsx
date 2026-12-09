@@ -154,7 +154,10 @@ const SCENE_L2_PART = [
 ];
 const SCENE_L2_STATE = ['喘', '呻吟', '颤', '抖', '湿', '紧', '涨', '忍不住', '受不了', '快一点', '别停'];
 const SCENE_L2_CLOTHES = ['衣扣', '扣子', '拉链', '内衣', '内裤', '胸罩', '裙子', '衬衫'];
-const SCENE_L2_STRONG = ['插', '干你', '睡你', '要你', '弄你', '上你', '进来', '进去'];
+const SCENE_L2_STRONG = [
+  '插', '干你', '干我', '干死', '睡你', '睡我', '要你', '要我', '弄你', '弄我',
+  '上你', '上我', '进来', '进去', '操', '肏', '日你', '搞你', '含住', '舔你', '吸你',
+];
 const SCENE_L1 = [
   '抱', '搂', '牵', '握', '靠', '贴', '亲', '耳语', '低声', '凑近',
   '额头', '撩', '挑逗', '勾', '想你', '宝贝', '乖', '抱抱', '亲亲',
@@ -213,14 +216,14 @@ const SCENE_BUDGET: Record<
   Record<0 | 1 | 2, { min: number; max: number; sentences: string; per: string; tip: string; maxTokens: number }>
 > = {
   basic: {
-    0: { min: 60, max: 110, sentences: '3~5 句', per: '每句 15~25 字', tip: '先写他要说什么，再补一两个动作，像真实情侣，别平铺直叙。', maxTokens: 400 },
-    1: { min: 110, max: 180, sentences: '5~7 句', per: '每句 20~30 字', tip: '有拥抱、靠肩这类小动作和心跳感，说的话里留个钩子。', maxTokens: 600 },
-    2: { min: 100, max: 160, sentences: '5~7 句', per: '每句 18~28 字', tip: '普通模式点到为止，不写露骨内容，重点写氛围和心跳。', maxTokens: 700 },
+    0: { min: 80, max: 120, sentences: '3~5 句', per: '每句 20~26 字', tip: '先写他要说什么，再补一两个动作，像真实情侣，别平铺直叙。', maxTokens: 450 },
+    1: { min: 120, max: 180, sentences: '5~7 句', per: '每句 22~30 字', tip: '有拥抱、靠肩这类小动作和心跳感，说的话里留个钩子。', maxTokens: 650 },
+    2: { min: 120, max: 180, sentences: '5~7 句', per: '每句 22~30 字', tip: '普通模式点到为止，不写露骨内容，重点写氛围和心跳。', maxTokens: 700 },
   },
   thinking: {
-    0: { min: 60, max: 110, sentences: '3~5 句', per: '每句 15~25 字', tip: '先写台词再用动作补，带一点情绪（试探/吃醋/心疼）。', maxTokens: 400 },
-    1: { min: 110, max: 180, sentences: '5~7 句', per: '每句 20~30 字', tip: '写肢体接触、体温和呼吸的变化，台词带点钩子，但别直接进入正题。', maxTokens: 600 },
-    2: { min: 200, max: 300, sentences: '7~10 句', per: '每句 25~35 字', tip: '台词至少 3 句，可以直白粗俗；动作分段不超过 2 段，每段后必须接台词或对方的反应；结尾留一个没做完的动作或一句逼问。', maxTokens: 900 },
+    0: { min: 80, max: 120, sentences: '3~5 句', per: '每句 20~26 字', tip: '先写台词再用动作补，带一点情绪（试探/吃醋/心疼）。', maxTokens: 450 },
+    1: { min: 120, max: 180, sentences: '5~7 句', per: '每句 22~30 字', tip: '写肢体接触、体温和呼吸的变化，台词带点钩子，但别直接进入正题。', maxTokens: 700 },
+    2: { min: 220, max: 320, sentences: '7~10 句', per: '每句 28~35 字', tip: '台词至少 3 句，可以直白粗俗；动作分段不超过 2 段，每段后必须接台词或对方的反应；结尾留一个没做完的动作或一句逼问。', maxTokens: 1000 },
   },
 };
 
@@ -622,6 +625,16 @@ const ChatPage: React.FC = () => {
           if (!cancelled && remote.length > 0) {
             setMessages(remote);
             setShowIntro(false);
+            // 用最近几条历史还原场景等级，避免刷新页面后又从「日常」重来
+            let lvl: 0 | 1 | 2 = 0;
+            let streak = 0;
+            for (const m of remote.slice(-8)) {
+              const r = detectScene(String(m.content || ''), lvl, streak);
+              lvl = r.level;
+              streak = r.streak;
+            }
+            sceneLevelRef.current = lvl;
+            flirtStreakRef.current = streak;
           }
         }
       } catch {
