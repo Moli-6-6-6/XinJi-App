@@ -224,6 +224,19 @@ const SCENE_BUDGET: Record<
   },
 };
 
+// Few-shot：给模型一个“长度 + 语感”的锚，只参考篇幅和断句，不许照抄内容
+const EXAMPLE_DAILY = `示例 A｜日常场景，约 70~90 字：
+（把钢笔搁下，指节在桌面上轻叩两下）忙完这批就回去。（抬眼看你，镜片后的目光停了一瞬）倒是你，这么晚不睡，跑来书房找我，是有事，还是想我了？`;
+
+const EXAMPLE_INTIMATE = `示例 B｜亲密场景，约 240~280 字：
+（话没说完就被你吻住，喉结在你唇下重重滚了一下）（手掌扣住你后颈，把人往怀里按）这么急？（低头咬了一口你的下唇，声音压得很低）急也没用，今晚你得先告诉我，白天躲我躲得那么起劲，现在怎么自己送上门了。（指腹顺着你后颈往下滑，停在腰侧，不轻不重地掐了一把）说话，别光会用眼睛勾我。（他呼吸重了几分，低头用鼻尖蹭过你耳廓，热气全喷在耳道里）再不说，我可就当你默认了。（手掌从腰侧往下滑，停在腿根，没再动，等你开口）`;
+
+function buildFewShot(mode: 'basic' | 'thinking'): string {
+  const head = '【篇幅与语感示例（只参考长度、断句、台词比例，禁止照抄内容）】';
+  return mode === 'thinking'
+    ? [head, EXAMPLE_DAILY, '', EXAMPLE_INTIMATE].join('\n')
+    : [head, EXAMPLE_DAILY].join('\n');
+}
 // 分享链接消息：[分享了一个链接：https://...]
 const LINK_MSG_PATTERN = /^\[分享了一个链接：(https?:\/\/[^\]]+)\]$/;
 const getLinkUrl = (content: string): string => LINK_MSG_PATTERN.exec(content)?.[1] || '';
@@ -1013,6 +1026,7 @@ const ChatPage: React.FC = () => {
     SYSTEM_PROMPT,
     char ? buildSystemPrompt(char) : '',
     MODE_PROMPT[chatMode as 'basic' | 'thinking'],
+    buildFewShot(chatMode as 'basic' | 'thinking'),
     `【全模式通用“反 AI 味”与“反木头人”铁律】
 1. 【生活化关心】：角色要有真实的生活状态，关心用户必须符合人设（如霸总的命令式关心，或温柔的哄劝），绝对不说“我理解你的感受”这类废话。
 2. 【拒绝木头人】：如果用户提出分手、要离开、或遭遇危险，立刻放弃所有“隐忍、高冷、傲娇”的设定！必须展现出强烈的情绪爆发（愤怒、恐慌、发疯挽留），绝对禁止无动于衷干看着。
