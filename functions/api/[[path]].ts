@@ -2875,9 +2875,20 @@ async function handleChatForget(request: Request, env: any, user: any, character
   if (!beforeCreatedAt) return fail('缺少回溯位置', 400);
 
   const chatId = chatIdOf(user.id, characterId, channel);
-  // 该时间点之后的所有消息（含系统前情提要）一并删除，确保角色彻底忘掉
+  // 该时间点之后的所有消息一并删除
   await env.DB.prepare('DELETE FROM chat_messages WHERE chat_id = ?1 AND created_at >= ?2')
     .bind(chatId, beforeCreatedAt)
+    .run();
+  // 前情提要是「压缩后的旧记忆」，回溯后一定过期：整段清掉，让角色真的忘干净（之后会重新生成）
+  await env.DB.prepare("DELETE FROM chat_messages WHERE chat_id = ?1 AND role = 'system'")
+    .bind(chatId)
+    .run();
+
+  // 记一个回溯时间点：之后客户端再同步，也不会把回溯掉的内容传回来
+  await env.DB.prepare(
+    'INSERT INTO chat_exports (user_id, chat_id, exported_at) VALUES (?1,?2,?3) ON CONFLICT(user_id, chat_id) DO UPDATE SET exported_at = excluded.exported_at',
+  )
+    .bind(user.id, chatId, new Date().toISOString())
     .run();
 
   const last: any = await env.DB.prepare(
