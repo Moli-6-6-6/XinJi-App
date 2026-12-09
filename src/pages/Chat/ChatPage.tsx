@@ -142,91 +142,6 @@ async function buildChatPdf(rows: ExportRow[], charName: string, userName: strin
 
 const MODE_COST: Record<'basic' | 'thinking', number> = { basic: 2, thinking: 3 };
 
-// ---------- 场景识别：决定这一轮写多少字 ----------
-// L0 日常 / L1 暧昧 / L2 亲密
-const SCENE_L2_ACTION = [
-  '吻', '舌', '舔', '吮', '含', '咬', '摸', '揉', '抚', '搓', '捏', '掐',
-  '脱', '解', '扯', '撕', '褪', '压', '抵', '顶', '撞', '蹭', '磨',
-];
-const SCENE_L2_PART = [
-  '胸', '乳', '奶', '腰', '臀', '屁股', '大腿', '腿间', '私处', '下面',
-  '锁骨', '耳垂', '脖子', '颈', '喉结',
-];
-const SCENE_L2_STATE = ['喘', '呻吟', '颤', '抖', '湿', '紧', '涨', '忍不住', '受不了', '快一点', '别停'];
-const SCENE_L2_CLOTHES = ['衣扣', '扣子', '拉链', '内衣', '内裤', '胸罩', '裙子', '衬衫'];
-const SCENE_L2_STRONG = [
-  '插', '干你', '干我', '干死', '睡你', '睡我', '要你', '要我', '弄你', '弄我',
-  '上你', '上我', '进来', '进去', '操', '肏', '日你', '搞你', '含住', '舔你', '吸你',
-];
-const SCENE_L1 = [
-  '抱', '搂', '牵', '握', '靠', '贴', '亲', '耳语', '低声', '凑近',
-  '额头', '撩', '挑逗', '勾', '想你', '宝贝', '乖', '抱抱', '亲亲',
-];
-const SCENE_DAILY_BLOCK = [
-  '干嘛', '压力', '心软', '空调', '湿头发', '亲爱的', '亲妈',
-  '睡觉', '衣服', '进来', '下面条', '干活', '好累', '加班',
-];
-const SCENE_RESET = ['停', '不要了', '聊点别的', '睡觉吧', '改天', '别闹'];
-
-interface SceneResult {
-  level: 0 | 1 | 2;
-  streak: number;
-}
-
-/** 判断这句话属于哪一档；prevLevel 用于短回复继承 */
-function detectScene(text: string, prevLevel: 0 | 1 | 2, streak: number): SceneResult {
-  const raw = String(text || '');
-  const compact = raw.replace(/\s+/g, '');
-  if (!compact) return { level: prevLevel, streak };
-
-  if (SCENE_RESET.some((w) => compact.includes(w))) return { level: 0, streak: 0 };
-
-  const short = compact.length <= 6;
-  if (short && prevLevel === 2) return { level: 2, streak };
-  if (short && prevLevel === 1) return { level: 1, streak };
-
-  const has = (list: string[]) => list.some((w) => compact.includes(w));
-  const action = has(SCENE_L2_ACTION);
-  const part = has(SCENE_L2_PART);
-  const state = has(SCENE_L2_STATE);
-  const cloth = has(SCENE_L2_CLOTHES);
-  const strong = has(SCENE_L2_STRONG);
-  const daily = has(SCENE_DAILY_BLOCK);
-
-  let level: 0 | 1 | 2 = 0;
-  if (strong || (action && part) || (action && cloth) || (action && state)) {
-    level = 2;
-  } else if (has(SCENE_L1)) {
-    level = 1;
-  }
-  // 命中日常词时压回 L1，避免「压力大」「湿头发」被误判
-  if (daily && !strong) level = level === 2 ? 1 : level;
-
-  // 连续暧昧三轮自动升级
-  let nextStreak = level === 1 ? streak + 1 : 0;
-  if (nextStreak >= 3) {
-    level = 2;
-    nextStreak = 0;
-  }
-  return { level, streak: nextStreak };
-}
-
-const SCENE_BUDGET: Record<
-  'basic' | 'thinking',
-  Record<0 | 1 | 2, { min: number; max: number; sentences: string; per: string; tip: string; maxTokens: number }>
-> = {
-  basic: {
-    0: { min: 80, max: 120, sentences: '3~5 句', per: '每句 20~26 字', tip: '先写他要说什么，再补一两个动作，像真实情侣，别平铺直叙。', maxTokens: 450 },
-    1: { min: 120, max: 180, sentences: '5~7 句', per: '每句 22~30 字', tip: '有拥抱、靠肩这类小动作和心跳感，说的话里留个钩子。', maxTokens: 650 },
-    2: { min: 120, max: 180, sentences: '5~7 句', per: '每句 22~30 字', tip: '普通模式点到为止，不写露骨内容，重点写氛围和心跳。', maxTokens: 700 },
-  },
-  thinking: {
-    0: { min: 80, max: 120, sentences: '3~5 句', per: '每句 20~26 字', tip: '先写台词再用动作补，带一点情绪（试探/吃醋/心疼）。', maxTokens: 450 },
-    1: { min: 120, max: 180, sentences: '5~7 句', per: '每句 22~30 字', tip: '写肢体接触、体温和呼吸的变化，台词带点钩子，但别直接进入正题。', maxTokens: 700 },
-    2: { min: 220, max: 320, sentences: '7~10 句', per: '每句 28~35 字', tip: '台词至少 3 句，可以直白粗俗；动作分段不超过 2 段，每段后必须接台词或对方的反应；结尾留一个没做完的动作或一句逼问。', maxTokens: 1000 },
-  },
-};
-
 // Few-shot：给模型一个“长度 + 语感”的锚，只参考篇幅和断句，不许照抄内容
 const EXAMPLE_DAILY = `示例 A｜日常场景，约 70~90 字：
 （把钢笔搁下，指节在桌面上轻叩两下）忙完这批就回去。（抬眼看你，镜片后的目光停了一瞬）倒是你，这么晚不睡，跑来书房找我，是有事，还是想我了？`;
@@ -544,8 +459,6 @@ const ChatPage: React.FC = () => {
   const [rewriteInput, setRewriteInput] = useState('');
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // 场景等级（0 日常 / 1 暧昧 / 2 亲密）与连续暧昧计数
-  const sceneLevelRef = useRef<0 | 1 | 2>(0);
-  const flirtStreakRef = useRef(0);
   const longPressTriggeredRef = useRef(false);
 
   const [commentCount, setCommentCount] = useState(0);
@@ -626,16 +539,6 @@ const ChatPage: React.FC = () => {
           if (!cancelled && remote.length > 0) {
             setMessages(remote);
             setShowIntro(false);
-            // 用最近几条历史还原场景等级，避免刷新页面后又从「日常」重来
-            let lvl: 0 | 1 | 2 = 0;
-            let streak = 0;
-            for (const m of remote.slice(-8)) {
-              const r = detectScene(String(m.content || ''), lvl, streak);
-              lvl = r.level;
-              streak = r.streak;
-            }
-            sceneLevelRef.current = lvl;
-            flirtStreakRef.current = streak;
           }
         }
       } catch {
@@ -1012,7 +915,7 @@ const ChatPage: React.FC = () => {
   basic: `【尺度：日常暧昧拉扯】
 - 保持心动感：重点写眼神交汇、呼吸交错、指尖触碰、欲言又止。
 - 亲密行为止步于拥抱、深吻、耳畔低语，不涉及露骨情节。
-- 结构：日常 3~5 句、暧昧 5~7 句；**先想他要说什么，再用动作补**，每轮至少 1~2 句台词，不允许整段只有动作。句数以本轮消息里的要求为准。
+- 结构：**先想他要说什么，再用动作补**，每轮至少 1~2 句台词，不允许整段只有动作；句数以本轮消息里的要求为准。
 - 接地气：像真实情侣一样说话，允许吐槽工作、聊八卦、耍赖，不要端着像客服。
 - 比喻：日常禁止使用；暧昧最多 1 个，必须挂在具体感受上。`,
 
@@ -1458,11 +1361,6 @@ const ChatPage: React.FC = () => {
       });
       // 兜底：确保回放目标就是最终全文，然后等它一帧帧吐完
       if (replyText) streamTarget = replyText;
-      // AI 自己写了亲密内容 → 下一轮沿用这个场景等级
-      if (replyText) {
-        const replyScene = detectScene(replyText, 0, 0);
-        if (replyScene.level > sceneLevelRef.current) sceneLevelRef.current = replyScene.level;
-      }
       await waitPlaybackDone();
       stopPlayback();
       setMessages((prev) => {
