@@ -116,10 +116,14 @@ export const characterApi = {
     page: number;
     pageSize: number;
     scope?: 'public' | 'mine' | 'all';
+    keyword?: string;
+    tags?: string[];
   }): Promise<CharacterListResponse> {
-    const scope = params.scope || 'public';
+    const query = new URLSearchParams({ scope: params.scope || 'public' });
+    if (params.keyword?.trim()) query.set('keyword', params.keyword.trim());
+    if (params.tags?.length) query.set('tags', params.tags.join(','));
     const data = await apiFetch<{ items: Character[]; total: number }>(
-      `/api/characters?scope=${scope}`,
+      `/api/characters?${query.toString()}`,
     );
     return {
       items: data.items || [],

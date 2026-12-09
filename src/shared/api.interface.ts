@@ -7,6 +7,7 @@ export interface Character {
   summary: string;
   tags: string[];
   cardTags?: string;
+  workTags?: string;
   gender?: string;
   views: number;
   likes: number;
@@ -272,6 +273,7 @@ export interface CreateCharacterRequest {
   title?: string;
   summary: string;
   tags?: string[];
+  workTags?: string;
   personality?: string;
   appearance?: string;
   background?: string;

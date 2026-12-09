@@ -51,33 +51,43 @@ const DiscoverPage: React.FC = () => {
   const startYRef = useRef<number | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const navigate = useNavigate();
+  const selectedFilterTags = [...fOrientation, ...fThemes, ...fTraits, ...fWorld];
+  const getListParams = () => ({
+    page: 1,
+    pageSize: 500,
+    keyword: keyword.trim() || undefined,
+    tags: selectedFilterTags,
+  });
 
   useEffect(() => {
     let cancelled = false;
-    const load = async () => {
-      setLoading(true);
-      try {
-        const res = await characterApi.list({ page: 1, pageSize: 60 });
-        const items: Character[] = res.items;
-        if (!cancelled) {
-          // 每次打开都重新洗牌，避免首页永远固定是热度最高的那几个角色
-          setCharacters(shuffleArray(items));
+    const timer = window.setTimeout(() => {
+      const load = async () => {
+        setLoading(true);
+        try {
+          const res = await characterApi.list(getListParams());
+          const items: Character[] = res.items;
+          if (!cancelled) {
+            // 每次打开都重新洗牌，避免首页永远固定是热度最高的那几个角色
+            setCharacters(shuffleArray(items));
+          }
+        } catch (err) {
+          if (!cancelled) {
+            toast.error(extractErrorMessage(err));
+          }
+        } finally {
+          if (!cancelled) {
+            setLoading(false);
+          }
         }
-      } catch (err) {
-        if (!cancelled) {
-          toast.error(extractErrorMessage(err));
-        }
-      } finally {
-        if (!cancelled) {
-          setLoading(false);
-        }
-      }
-    };
-    load();
+      };
+      void load();
+    }, keyword.trim() ? 200 : 0);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
-  }, []);
+  }, [keyword, fOrientation, fThemes, fTraits, fWorld]);
 
   // 仅当 URL 带 from=share 时上报一次访客，同会话只报一次，失败静默不影响渲染
   useEffect(() => {
@@ -100,7 +110,7 @@ const DiscoverPage: React.FC = () => {
     const onVisible = (): void => {
       if (document.visibilityState !== 'visible') return;
       characterApi
-        .list({ page: 1, pageSize: 60 })
+        .list(getListParams())
         .then((res) => {
           const items: Character[] = Array.isArray(res.items) ? res.items : [];
           if (items.length === 0) return;
@@ -120,7 +130,7 @@ const DiscoverPage: React.FC = () => {
     };
     document.addEventListener('visibilitychange', onVisible);
     return () => document.removeEventListener('visibilitychange', onVisible);
-  }, []);
+  }, [keyword, fOrientation, fThemes, fTraits, fWorld]);
 
   // 下拉刷新：重新拉一次角色列表并随机打乱，保证每次下拉看到的都不一样
   const handlePullRefresh = () => {
@@ -145,7 +155,7 @@ const DiscoverPage: React.FC = () => {
     };
 
     characterApi
-      .list({ page: 1, pageSize: 500 })
+      .list(getListParams())
       .then((res) => {
         const items: Character[] = Array.isArray(res.items) ? res.items : [];
         if (items.length === 0) return;
@@ -254,44 +264,13 @@ const DiscoverPage: React.FC = () => {
     }
   };
 
-  // 把所有可读文本拼成一段，供搜索与筛选做关键词命中
-  const charHaystack = (char: Character): string =>
-    [
-      char.name,
-      char.title || '',
-      char.summary || '',
-      char.personality || '',
-      char.appearance || '',
-      char.background || '',
-      char.opening || '',
-      String((char as any).cardTags || ''),
-      (char.tags || []).join(' '),
-    ]
-      .join(' ')
-      .toLowerCase();
-
-  const matchedKeyword = (char: Character, kw: string): boolean => {
-    if (!kw) return true;
-    return charHaystack(char).includes(kw.toLowerCase());
-  };
-
   const gradientStyle = (char: Character): React.CSSProperties => {
     const from = char.gradientFrom || DEFAULT_FROM;
     const to = char.gradientTo || DEFAULT_TO;
     return { background: `linear-gradient(135deg, ${from} 0%, ${to} 100%)` };
   };
 
-  // 筛选改为读全文：选中的词命中任意一个就算符合
-  const matchedFilters = (char: Character): boolean => {
-    const hay = charHaystack(char);
-    const hit = (list: string[]) =>
-      list.length === 0 || list.some((t) => hay.includes(t.toLowerCase()));
-    return hit(fOrientation) && hit(fWorld) && hit(fThemes) && hit(fTraits);
-  };
-
-  const filteredCharacters = characters.filter(
-    (c) => matchedKeyword(c, keyword) && matchedFilters(c),
-  );
+  const filteredCharacters = characters;
   const hasFilter = Boolean(
     fOrientation.length > 0 || fThemes.length > 0 || fTraits.length > 0 || fWorld.length > 0,
   );

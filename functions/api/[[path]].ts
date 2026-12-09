@@ -1901,6 +1901,7 @@ const rowToCharacter = (r: any) => ({
   voice: r.voice || undefined,
   tags: r.tags ? JSON.parse(r.tags) : [],
   cardTags: r.card_tags || '',
+  workTags: r.work_tags || '',
   portraitUrl: r.portrait_url || undefined,
   imageUrl: r.image_url || undefined,
   avatarUrl: r.image_url || undefined,
@@ -1916,9 +1917,12 @@ const rowToCharacter = (r: any) => ({
   // 官方角色 = 作者账号是管理员；用户角色保留其昵称
   isOfficial: r.author_role === 'admin',
   showSummary: Boolean(r.show_summary),
+  // 「角色设定」在前端只有一个「对外展示」开关，show_personality 就是整块的开关：
+  // 外貌 / 背景故事只有在这个开关打开时才允许对外展示。历史数据里这两列可能是 1，
+  // 这里统一收口，避免只关性格、外貌和背景仍然漏出去。
   showPersonality: Boolean(r.show_personality),
-  showAppearance: Boolean(r.show_appearance),
-  showBackground: Boolean(r.show_background),
+  showAppearance: Boolean(r.show_appearance && r.show_personality),
+  showBackground: Boolean(r.show_background && r.show_personality),
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -1938,6 +1942,7 @@ function characterColumns(body: any, user: any, id: string, now: string) {
     opening: body.opening ? String(body.opening) : null,
     tags: JSON.stringify(Array.isArray(body.tags) ? body.tags : []),
     cardTags: body.cardTags ? String(body.cardTags) : null,
+    workTags: String(body.work_tags ?? body.workTags ?? ''),
     portraitUrl: body.portraitUrl ? String(body.portraitUrl) : null,
     imageUrl: body.imageUrl ? String(body.imageUrl) : (body.portraitUrl ? String(body.portraitUrl) : null),
     gradientFrom: body.gradientFrom ? String(body.gradientFrom) : 'hsl(350, 50%, 50%)',
@@ -1969,6 +1974,7 @@ const columnsToCharacter = (c: any) => ({
   voice: c.voice || undefined,
   tags: c.tags ? JSON.parse(c.tags) : [],
   cardTags: c.cardTags || '',
+  workTags: c.workTags || '',
   portraitUrl: c.portraitUrl || undefined,
   imageUrl: c.imageUrl || undefined,
   avatarUrl: c.imageUrl || undefined,
@@ -1982,9 +1988,10 @@ const columnsToCharacter = (c: any) => ({
   authorId: c.authorId,
   authorName: c.authorName || undefined,
   showSummary: Boolean(c.showSummary),
+  // 与 rowToCharacter 同一口径：showPersonality 是「角色设定」整块的开关
   showPersonality: Boolean(c.showPersonality),
-  showAppearance: Boolean(c.showAppearance),
-  showBackground: Boolean(c.showBackground),
+  showAppearance: Boolean(c.showAppearance && c.showPersonality),
+  showBackground: Boolean(c.showBackground && c.showPersonality),
   createdAt: c.createdAt,
   updatedAt: c.updatedAt,
 });
@@ -1994,14 +2001,14 @@ async function insertCharacter(env: any, c: any) {
     `INSERT OR IGNORE INTO characters
      (id, author_id, author_name, name, gender, title, summary, personality, appearance, background, opening, tags,
       portrait_url, image_url, gradient_from, gradient_to, visibility, status, views, likes, followers_count,
-      show_summary, show_personality, show_appearance, show_background, created_at, updated_at, card_tags)
-     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28)`,
+      show_summary, show_personality, show_appearance, show_background, created_at, updated_at, card_tags, work_tags)
+     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29)`,
   )
     .bind(
       c.id, c.authorId, c.authorName, c.name, c.gender, c.title, c.summary, c.personality, c.appearance, c.background,
       c.opening, c.tags, c.portraitUrl, c.imageUrl, c.gradientFrom, c.gradientTo, c.visibility, c.status,
       c.views, c.likes, c.followersCount, c.showSummary, c.showPersonality, c.showAppearance, c.showBackground,
-      c.createdAt, c.updatedAt, c.cardTags,
+      c.createdAt, c.updatedAt, c.cardTags, c.workTags,
     )
     .run();
 }
@@ -2012,31 +2019,59 @@ async function updateCharacterRow(env: any, c: any) {
       name=?1, gender=?2, title=?3, summary=?4, personality=?5, appearance=?6, background=?7, opening=?8, tags=?9,
       portrait_url=?10, image_url=?11, gradient_from=?12, gradient_to=?13, visibility=?14, status=?15,
       views=?16, likes=?17, followers_count=?18, show_summary=?19, show_personality=?20, show_appearance=?21,
-      show_background=?22, updated_at=?23, card_tags=?24
-     WHERE id=?25`,
+      show_background=?22, updated_at=?23, card_tags=?24, work_tags=?25
+     WHERE id=?26`,
   )
     .bind(
       c.name, c.gender, c.title, c.summary, c.personality, c.appearance, c.background, c.opening, c.tags,
       c.portraitUrl, c.imageUrl, c.gradientFrom, c.gradientTo, c.visibility, c.status,
       c.views, c.likes, c.followersCount, c.showSummary, c.showPersonality, c.showAppearance,
-      c.showBackground, c.updatedAt, c.cardTags, c.id,
+      c.showBackground, c.updatedAt, c.cardTags, c.workTags, c.id,
     )
     .run();
 }
 
 async function handleCharacterList(env: any, user: any, url: URL) {
   const scope = url.searchParams.get('scope') || 'public';
+  const keyword = (url.searchParams.get('keyword') || url.searchParams.get('q') || '').trim();
+  const filterTags = Array.from(
+    new Set(
+      (url.searchParams.get('tags') || '')
+        .split(/[,，]/)
+        .map((tag) => tag.trim())
+        .filter(Boolean),
+    ),
+  );
   let sql = 'SELECT c.*, u.role AS author_role FROM characters c LEFT JOIN users u ON u.id = c.author_id';
   const args: any[] = [];
+  const conditions: string[] = [];
   if (scope === 'all') {
     if (!user || user.role !== 'admin') return fail('无权限', 403);
   } else if (scope === 'mine') {
     if (!user) return fail('请先登录', 401);
-    sql += ' WHERE c.author_id = ?1';
+    conditions.push('c.author_id = ?1');
     args.push(user.id);
   } else {
-    sql += " WHERE c.visibility = 'public' AND c.status = 'active'";
+    conditions.push("c.visibility = 'public' AND c.status = 'active'");
   }
+  if (keyword) {
+    const like = `%${keyword}%`;
+    const start = args.length + 1;
+    conditions.push(
+      `(c.work_tags LIKE ?${start} OR c.summary LIKE ?${start + 1} OR c.card_tags LIKE ?${start + 2})`,
+    );
+    args.push(like, like, like);
+  }
+  if (filterTags.length > 0) {
+    const matches = filterTags.map((tag) => {
+      const start = args.length + 1;
+      const like = `%${tag}%`;
+      args.push(like, like);
+      return `(c.work_tags LIKE ?${start} OR c.card_tags LIKE ?${start + 1})`;
+    });
+    conditions.push(`(${matches.join(' OR ')})`);
+  }
+  if (conditions.length > 0) sql += ` WHERE ${conditions.join(' AND ')}`;
   sql += ' ORDER BY c.created_at DESC LIMIT 500';
   const res: any = await env.DB.prepare(sql).bind(...args).all();
   // 展示叠加：只影响前台显示，不改真实字段

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import type { FormEvent } from 'react';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Keyboard } from '@capacitor/keyboard';
 import { ChevronLeft, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { characterApi } from '@/api';
@@ -9,6 +9,12 @@ import { Switch } from '@/components/ui/switch';
 import { useAuth } from '@/contexts/AuthContext';
 import { PORTRAIT_COMPRESS_OPTIONS, uploadImage } from '@/lib/upload';
 import { GENDER, GENRE, IDENTITY, ORIENTATION, PERSONALITY_APPEARANCE, WORLDVIEW } from '@/constants/tags';
+
+const WORK_TAG_GROUPS = [
+  { key: 'type', title: '类型', tags: ORIENTATION },
+  { key: 'genre', title: '题材', tags: GENRE },
+  { key: 'traits', title: '性格与外貌', tags: PERSONALITY_APPEARANCE },
+];
 
 const CharacterEditPage = () => {
   const params = useParams<{ id: string }>();
@@ -31,6 +37,9 @@ const CharacterEditPage = () => {
   const [summary, setSummary] = useState('');
   const [showSummary, setShowSummary] = useState(true);
   const [cardTags, setCardTags] = useState('');
+  const [workTags, setWorkTags] = useState<string[]>([]);
+  const [workTagModalOpen, setWorkTagModalOpen] = useState(false);
+  const [draftWorkTags, setDraftWorkTags] = useState<string[]>([]);
   // 各标签分组的展开状态，默认全部收起
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const toggleGroup = (key: string) => {
@@ -106,12 +115,25 @@ const CharacterEditPage = () => {
       setVisibility(c.visibility === 'draft' ? 'draft' : 'public');
       setSummary(c.summary || '');
       setCardTags(String((c as any).cardTags || ''));
+      setWorkTags(
+        Array.from(
+          new Set(
+            String(c.workTags || '')
+              .split(/[,，、]/)
+              .map((tag) => tag.trim())
+              .filter(Boolean),
+          ),
+        ).slice(0, 10),
+      );
       setShowSummary(c.showSummary !== false);
-      setShowPersonality(c.showPersonality !== false);
+      // 「对外展示」只有一个开关，管的是「角色设定」整块：
+      // 之前只回填 showPersonality，导致外貌/背景各自存的 1 仍然对外展示。
+      const showSection = c.showPersonality !== false;
+      setShowPersonality(showSection);
       setPersonality(c.personality || '');
-      setShowAppearance(c.showAppearance !== false);
+      setShowAppearance(showSection);
       setAppearance(c.appearance || '');
-      setShowBackground(c.showBackground !== false);
+      setShowBackground(showSection);
       setBackground(c.background || '');
 
       // 结构化的三段：老数据可能把【性格】【外貌】【背景】都塞在 personality 里，这里拆开
@@ -159,6 +181,31 @@ const CharacterEditPage = () => {
     };
   }, [id]);
 
+  // 「对外展示」是「角色设定」整块的开关：
+  // 性格 / 外貌 / 背景故事必须一起开、一起关，否则关掉后另外两段仍会展示给用户。
+  const handleShowSectionChange = (value: boolean) => {
+    setShowPersonality(value);
+    setShowAppearance(value);
+    setShowBackground(value);
+  };
+
+  const openWorkTagModal = () => {
+    setDraftWorkTags(workTags);
+    setWorkTagModalOpen(true);
+  };
+
+  const toggleDraftWorkTag = (tag: string) => {
+    if (draftWorkTags.includes(tag)) {
+      setDraftWorkTags((prev) => prev.filter((item) => item !== tag));
+      return;
+    }
+    if (draftWorkTags.length >= 10) {
+      toast.error('最多只能选择10个作品标签');
+      return;
+    }
+    setDraftWorkTags((prev) => [...prev, tag]);
+  };
+
   const handleSave = async () => {
     if (!user) {
       navigate('/login');
@@ -175,6 +222,7 @@ const CharacterEditPage = () => {
       .filter(Boolean)
       .slice(0, 3)
       .join(',');
+    const normalizedWorkTags = workTags.slice(0, 10).join(',');
 
     setSaving(true);
     const patch: Partial<Character> = {
@@ -184,6 +232,7 @@ const CharacterEditPage = () => {
       visibility,
       summary: summary.trim(),
       cardTags: normalizedCardTags,
+      workTags: normalizedWorkTags,
       showSummary,
       showPersonality,
       personality: sections.personality.trim(),
@@ -207,6 +256,7 @@ const CharacterEditPage = () => {
           tags: patch.tags,
           summary: summary.trim(),
           cardTags: normalizedCardTags || undefined,
+          workTags: normalizedWorkTags,
           personality: sections.personality.trim() || undefined,
           appearance: sections.appearance.trim() || undefined,
           background: sections.background.trim() || undefined,
@@ -256,29 +306,59 @@ const CharacterEditPage = () => {
 
   const inputCls =
     'w-full bg-transparent text-[16px] text-gray-900 placeholder:text-gray-300 focus:outline-none';
-  const textareaCls =
-    'min-h-[140px] w-full resize-none overflow-hidden bg-transparent p-0 text-[16px] leading-7 text-gray-900 placeholder:text-gray-300 focus:outline-none';
+  // 用 CSS 原生 field-sizing: content 让文本域随内容自然长高（Edge/Chrome 123+ 支持），
+  // 不再用 JS 反复改 height：既能完整展示内容，又不会出现每敲一个字就重排、跳动的问题。
+  // 不支持的浏览器会保留 min-height 并由 textarea 自己滚动。
+  const textareaBaseCls =
+    'block w-full resize-none bg-transparent p-0 text-[16px] leading-7 text-gray-900 placeholder:text-gray-300 focus:outline-none [field-sizing:content]';
+  const textareaCls = `${textareaBaseCls} min-h-[140px]`;
+  const textareaShortCls = `${textareaBaseCls} min-h-[120px]`;
   const switchCls = 'bg-gray-200 data-[state=checked]:bg-gray-900';
   const toggleLabelCls = 'text-[12px] text-gray-400';
 
-  const contentRef = useRef<HTMLDivElement | null>(null);
+  const [kbHeight, setKbHeight] = useState(0);
 
-  const autoGrow = (el: HTMLTextAreaElement) => {
-    el.style.height = 'auto';
-    el.style.height = `${el.scrollHeight}px`;
-  };
-
-  const handleAutoGrow = (e: FormEvent<HTMLTextAreaElement>) => {
-    autoGrow(e.currentTarget);
-  };
-
-  // 数据加载或内容变化后重新计算高度，保证完整展示内容
+  // 键盘弹出时给容器底部留出高度：
+  // 不留的话 WebView 为了露出被挡住的输入框，会把整页往上滚，顶部栏就被顶飞了。
   useEffect(() => {
-    contentRef.current?.querySelectorAll('textarea').forEach(autoGrow);
-  }, [summary, sections.appearance, sections.personality, sections.background, opening]);
+    let showHandle: { remove: () => void } | null = null;
+    let hideHandle: { remove: () => void } | null = null;
+    void (async () => {
+      try {
+        showHandle = await Keyboard.addListener('keyboardWillShow', (info) => {
+          setKbHeight(Number(info.keyboardHeight || 0));
+        });
+        hideHandle = await Keyboard.addListener('keyboardWillHide', () => {
+          setKbHeight(0);
+        });
+      } catch {
+        // 普通浏览器没有原生键盘插件，交给浏览器自己处理
+      }
+    })();
+    return () => {
+      try {
+        showHandle?.remove();
+      } catch {
+        /* ignore */
+      }
+      try {
+        hideHandle?.remove();
+      } catch {
+        /* ignore */
+      }
+    };
+  }, []);
+
+  // 阻止输入事件冒泡到外层滚动容器，滚动只交给输入框自己 / 浏览器原生处理
+  const stopEditEvent = (e: React.SyntheticEvent) => e.stopPropagation();
 
   return (
-    <div className="h-full overflow-y-auto bg-[#f2f3f5]">
+    // 滚动容器保持 h-full：它就是应用视口高度（#root 为 100%，已扣掉安全区）。
+    // 不要换成 100dvh —— 手机上会多出一个安全区的高度，变成"外层还能再滚一点"的双层滚动。
+    <div
+      className="h-full min-h-0 overflow-y-auto overscroll-contain bg-[#f2f3f5]"
+      style={kbHeight > 0 ? { paddingBottom: kbHeight } : undefined}
+    >
       {/* 顶部栏 */}
       <header className="sticky top-0 z-20 flex h-14 items-center bg-[#f2f3f5] px-4">
         <button
@@ -293,7 +373,7 @@ const CharacterEditPage = () => {
         </h1>
       </header>
 
-      <div ref={contentRef} className="mx-auto w-full max-w-2xl px-4 pb-36 pt-2">
+      <div className="mx-auto w-full max-w-2xl px-4 pb-36 pt-2">
         <div className="space-y-6">
           {/* 角色名 */}
           <section>
@@ -302,6 +382,8 @@ const CharacterEditPage = () => {
               <input
                 value={name}
                 onChange={(e) => setName(e.target.value)}
+                onFocus={stopEditEvent}
+                onInput={stopEditEvent}
                 placeholder="请填写角色名称"
                 className={inputCls}
               />
@@ -317,11 +399,39 @@ const CharacterEditPage = () => {
               <input
                 value={cardTags}
                 onChange={(e) => setCardTags(e.target.value)}
+                onFocus={stopEditEvent}
+                onInput={stopEditEvent}
                 placeholder="如：温柔奶狗，恶劣，医生"
                 maxLength={40}
                 className={inputCls}
               />
             </div>
+            <button
+              type="button"
+              onClick={openWorkTagModal}
+              className="mt-3 w-full rounded-[22px] bg-white px-5 py-4 text-left active:scale-[0.99]"
+            >
+              <div className="mb-3 flex items-center justify-between">
+                <span className="text-[15px] font-medium text-gray-900">
+                  作品标签<span className="ml-2 text-[12px] font-normal text-gray-400">{workTags.length}/10</span>
+                </span>
+                <span className="text-[13px] text-amber-600">添加标签</span>
+              </div>
+              {workTags.length > 0 ? (
+                <div className="flex flex-wrap gap-2">
+                  {workTags.map((tag) => (
+                    <span
+                      key={tag}
+                      className="rounded-full border border-amber-300 px-3 py-1 text-[13px] text-amber-700"
+                    >
+                      #{tag}
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <span className="text-[14px] text-gray-300">点击选择类型、题材、性格与外貌标签</span>
+              )}
+            </button>
             <p className="mt-2 pl-1 text-[12px] text-gray-400">
               只展示在发现页卡片上，建议每个 2~4 个字
             </p>
@@ -346,7 +456,8 @@ const CharacterEditPage = () => {
               <textarea
                 value={summary}
                 onChange={(e) => setSummary(e.target.value)}
-                onInput={handleAutoGrow}
+                onFocus={stopEditEvent}
+                onInput={stopEditEvent}
                 placeholder="描述角色与用户的相遇场景及背景。将对外展示，请用「你」来称呼用户"
                 className={textareaCls}
               />
@@ -381,6 +492,8 @@ const CharacterEditPage = () => {
                 <input
                   value={voiceCatch}
                   onChange={(e) => setVoiceCatch(e.target.value)}
+                  onFocus={stopEditEvent}
+                  onInput={stopEditEvent}
                   placeholder="嗯、说、行"
                   className="w-full rounded-xl bg-[#f5f6f7] px-3 py-2.5 text-[15px] text-gray-900 placeholder:text-gray-300 focus:outline-none"
                 />
@@ -443,11 +556,14 @@ const CharacterEditPage = () => {
                 <span className={toggleLabelCls}>对外展示</span>
                 <Switch
                   checked={showPersonality}
-                  onCheckedChange={setShowPersonality}
+                  onCheckedChange={handleShowSectionChange}
                   className={switchCls}
                 />
               </div>
             </div>
+            <p className="mb-3 pl-1 text-[12px] text-gray-400">
+              关闭后，性格 / 外貌 / 背景故事都不会展示给用户
+            </p>
 
             <div className="space-y-4 rounded-[22px] bg-white px-5 py-4">
               <div>
@@ -455,9 +571,10 @@ const CharacterEditPage = () => {
                 <textarea
                   value={sections.appearance}
                   onChange={(e) => setSections((s) => ({ ...s, appearance: e.target.value }))}
-                  onInput={handleAutoGrow}
+                  onFocus={stopEditEvent}
+                  onInput={stopEditEvent}
                   placeholder="例：冷白皮，骨相凌厉，金丝细边眼镜，薄唇"
-                  className={`${textareaCls} min-h-[90px]`}
+                  className={textareaShortCls}
                 />
                 <p className="mt-1 text-[12px] text-gray-400">可以不填。写他的长相、穿着、体态</p>
               </div>
@@ -467,9 +584,10 @@ const CharacterEditPage = () => {
                 <textarea
                   value={sections.personality}
                   onChange={(e) => setSections((s) => ({ ...s, personality: e.target.value }))}
-                  onInput={handleAutoGrow}
+                  onFocus={stopEditEvent}
+                  onInput={stopEditEvent}
                   placeholder="例：外表克制冷傲，内里偏执、控制欲强，喜欢看猎物求饶"
-                  className={`${textareaCls} min-h-[90px]`}
+                  className={textareaShortCls}
                 />
                 <p className="mt-1 text-[12px] text-gray-400">可以不填。写他的脾气、习惯、对用户的态度</p>
               </div>
@@ -479,9 +597,10 @@ const CharacterEditPage = () => {
                 <textarea
                   value={sections.background}
                   onChange={(e) => setSections((s) => ({ ...s, background: e.target.value }))}
-                  onInput={handleAutoGrow}
+                  onFocus={stopEditEvent}
+                  onInput={stopEditEvent}
                   placeholder="例：秦家这一代最年轻的掌权人，把你养在身边，看着你长大"
-                  className={`${textareaCls} min-h-[90px]`}
+                  className={textareaShortCls}
                 />
                 <p className="mt-1 text-[12px] text-gray-400">可以不填。写他的身世、和你的关系、发生过什么</p>
               </div>
@@ -495,7 +614,8 @@ const CharacterEditPage = () => {
               <textarea
                 value={opening}
                 onChange={(e) => setOpening(e.target.value)}
-                onInput={handleAutoGrow}
+                onFocus={stopEditEvent}
+                onInput={stopEditEvent}
                 placeholder="作为角色说的第一句话。可使用（）描述动作或场景"
                 className={textareaCls}
               />
@@ -547,6 +667,84 @@ const CharacterEditPage = () => {
           )}
         </div>
       </div>
+
+      {/* 作品标签选择弹窗 */}
+      {workTagModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/50"
+          onClick={() => setWorkTagModalOpen(false)}
+        >
+          <div
+            className="flex max-h-[78vh] w-full max-w-md flex-col overflow-hidden rounded-t-3xl bg-white p-4"
+            onClick={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
+            onTouchMove={(e) => e.stopPropagation()}
+            onTouchEnd={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="text-base font-bold text-gray-900">
+                作品标签<span className="ml-2 text-xs font-normal text-gray-400">已选 {draftWorkTags.length}/10</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setWorkTagModalOpen(false)}
+                className="p-1 text-gray-400"
+                aria-label="关闭"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div
+              className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1 [scrollbar-gutter:stable] [touch-action:pan-y]"
+              style={{ WebkitOverflowScrolling: 'touch' }}
+            >
+              {WORK_TAG_GROUPS.map((group) => (
+                <div key={group.key}>
+                  <p className="mb-1 text-xs text-gray-500">{group.title}</p>
+                  <div className="mb-4 flex flex-wrap gap-1.5">
+                    {group.tags.map((tag) => {
+                      const active = draftWorkTags.includes(tag);
+                      return (
+                        <button
+                          key={tag}
+                          type="button"
+                          onClick={() => toggleDraftWorkTag(tag)}
+                          className={`rounded-full px-2.5 py-1 text-xs transition-colors ${
+                            active ? 'bg-amber-100 text-amber-900' : 'bg-gray-100 text-gray-500'
+                          }`}
+                        >
+                          {tag}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="mt-2 flex flex-shrink-0 gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setWorkTagModalOpen(false)}
+                className="flex-1 rounded-full bg-gray-100 py-2.5 text-sm text-gray-600"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setWorkTags(draftWorkTags);
+                  setWorkTagModalOpen(false);
+                }}
+                className="flex-1 rounded-full bg-amber-500 py-2.5 text-sm font-medium text-white active:scale-[0.99]"
+              >
+                确定
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 底部操作栏 */}
       <div

@@ -1770,6 +1770,15 @@ const ChatPage: React.FC = () => {
   const from = character?.gradientFrom || DEFAULT_FROM;
   const to = character?.gradientTo || DEFAULT_TO;
 
+  const workTagList = Array.from(
+    new Set(
+      String(character?.workTags || '')
+        .split(/[,，、]/)
+        .map((tag) => tag.trim())
+        .filter(Boolean),
+    ),
+  );
+
   const portraitSrc =
     character?.portraitUrl ||
     (character?.imageUrl as string | undefined) ||
@@ -1857,6 +1866,24 @@ const ChatPage: React.FC = () => {
                   <ChevronDown className="w-4 h-4 text-white/60" />
                 )}
               </div>
+
+              {workTagList.length > 0 && (
+                <div className="mb-2 flex flex-wrap gap-1.5">
+                  {workTagList.map((tag) => (
+                    <span
+                      key={tag}
+                      className="rounded-full border px-2.5 py-0.5 text-xs"
+                      style={{
+                        background: 'transparent',
+                        color: GOLD,
+                        borderColor: 'rgba(255, 215, 100, 0.65)',
+                      }}
+                    >
+                      #{tag}
+                    </span>
+                  ))}
+                </div>
+              )}
 
               {!showIntro ? (
                 <p className="text-white text-xs truncate">
@@ -2464,6 +2491,24 @@ const ChatPage: React.FC = () => {
               <h3 className="font-display text-lg font-bold text-white">{character.name}</h3>
             </div>
 
+            {workTagList.length > 0 && (
+              <div className="mb-3 flex flex-wrap gap-1.5">
+                {workTagList.map((tag) => (
+                  <span
+                    key={tag}
+                    className="rounded-full border px-2.5 py-0.5 text-xs"
+                    style={{
+                      background: 'transparent',
+                      color: GOLD,
+                      borderColor: 'rgba(255, 215, 100, 0.65)',
+                    }}
+                  >
+                    #{tag}
+                  </span>
+                ))}
+              </div>
+            )}
+
             {character.tags.length > 0 && (
               <div className="mb-3 flex flex-wrap gap-1.5">
                 {character.tags.map((tag: string) => (
@@ -2486,19 +2531,19 @@ const ChatPage: React.FC = () => {
               {character.summary}
             </p>
 
-            {character.showPersonality !== false && character.personality && (
+            {character.showPersonality && character.personality && (
               <div className="mb-3">
                 <h4 className="mb-1 text-xs font-bold" style={{ color: GOLD }}>性格</h4>
                 <p className="whitespace-pre-wrap text-xs leading-6 text-white/75">{character.personality}</p>
               </div>
             )}
-            {character.showAppearance !== false && character.appearance && (
+            {character.showAppearance && character.appearance && (
               <div className="mb-3">
                 <h4 className="mb-1 text-xs font-bold" style={{ color: GOLD }}>外貌</h4>
                 <p className="whitespace-pre-wrap text-xs leading-6 text-white/75">{character.appearance}</p>
               </div>
             )}
-            {character.showBackground !== false && character.background && (
+            {character.showBackground && character.background && (
               <div className="mb-3">
                 <h4 className="mb-1 text-xs font-bold" style={{ color: GOLD }}>背景故事</h4>
                 <p className="whitespace-pre-wrap text-xs leading-6 text-white/75">{character.background}</p>
