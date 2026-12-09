@@ -1794,6 +1794,13 @@ const ChatPage: React.FC = () => {
   };
 
 
+  // 回溯后可能出现「只有 AI 回复、没有对应提问」的孤儿消息，渲染时从第一条用户消息开始显示
+  // 注意：这个 hook 必须放在 loading / character 的提前 return 之前，否则 hooks 数量会变
+  const displayMessages = useMemo(() => {
+    const firstUser = messages.findIndex((m: ChatMessage) => m.role === 'user');
+    return firstUser === -1 ? [] : messages.slice(firstUser);
+  }, [messages]);
+
   if (loading) {
     return (
       <div
@@ -1856,12 +1863,6 @@ const ChatPage: React.FC = () => {
     '';
 
   const showPortrait = !!portraitSrc && !portraitLoadError;
-
-  // 回溯后可能出现「只有 AI 回复、没有对应提问」的孤儿消息，渲染时从第一条用户消息开始显示
-  const displayMessages = useMemo(() => {
-    const firstUser = messages.findIndex((m: ChatMessage) => m.role === 'user');
-    return firstUser === -1 ? [] : messages.slice(firstUser);
-  }, [messages]);
 
   const isKeyboardOpen = keyboardHeight > 0;
 
