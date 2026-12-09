@@ -303,12 +303,18 @@ textarea {
     0 0 10px rgba(0, 0, 0, 0.35);
 }
 
-/* 禁止所有 img 和 svg 的长按菜单及拖拽 */
+/* 禁止所有 img 和 svg 的长按菜单及拖拽。
+   注意：不能加 pointer-events:none —— 否则社区图片、头像、图标全都点不动。 */
 img, svg {
   -webkit-touch-callout: none !important;
   -webkit-user-select: none !important;
   user-select: none !important;
-  pointer-events: none !important; /* 彻底变成幽灵 */
+  -webkit-user-drag: none;
+}
+
+/* 需要「纯装饰、不接收点击」的图标单独加这个类 */
+.no-pointer {
+  pointer-events: none !important;
 }
 
 /* 保证输入框所在的父级容器没有长按干扰 */
