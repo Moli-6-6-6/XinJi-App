@@ -1050,14 +1050,14 @@ const ChatPage: React.FC = () => {
     .filter(Boolean)
     .join('\n');
 
-  // 场景识别 → 本轮字数预算（日常/暧昧/亲密），再拼进用户消息里最有效
-  const scene = detectScene(content, sceneLevelRef.current, flirtStreakRef.current);
-  flirtStreakRef.current = scene.streak;
-  sceneLevelRef.current = scene.level;
-  const budget = SCENE_BUDGET[chatMode][scene.level];
+  // 不再用关键词猜场景：把判断权交给模型自己（它看得到完整上下文）
+  // 超级模式：亲密→220~320，日常→90~130，拿不准按亲密写；普通模式固定日常篇幅
   const antiMirror =
     '不管我说了几个字，甚至只发一个「嗯」，你都必须按这个篇幅写满；字数不足会被判定为无效回复。';
-  const lengthHint = `（写作要求，不必回应这一行：本轮写 ${budget.sentences}，${budget.per}，总字数 ${budget.min}~${budget.max} 字。${budget.tip}${antiMirror}）`;
+  const lengthHint =
+    chatMode === 'thinking'
+      ? `（写作要求，不必回应这一行：本轮写 7~10 句，每句 28~35 字，总字数 220~320 字。台词至少 3 句，可以直白粗俗；动作分段不超过 2 段，每段后必须接台词或对方的反应；结尾留一个没做完的动作或一句逼问。${antiMirror}）`
+      : `（写作要求，不必回应这一行：本轮写 60~110 字，2~4 句，一句台词加一点小动作，不写露骨内容。${antiMirror}）`;
   // 改写 / 扩写请求走的是同一套 system，但不该被字数要求干扰
   const isRewriteRequest = content.startsWith('请改写下面这段回复');
 
@@ -1073,7 +1073,7 @@ const ChatPage: React.FC = () => {
   ];
 
     const temperature = chatMode === 'thinking' ? 0.9 : 0.7;
-    const maxTokens = budget.maxTokens;
+    const maxTokens = chatMode === 'thinking' ? 1200 : 500;
 
     let res: Response;
     try {
