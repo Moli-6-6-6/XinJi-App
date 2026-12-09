@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
   Heart,
@@ -1040,7 +1040,8 @@ const ChatPage: React.FC = () => {
   flirtStreakRef.current = scene.streak;
   sceneLevelRef.current = scene.level;
   const budget = SCENE_BUDGET[chatMode][scene.level];
-  const antiMirror = '不管我说了几个字，甚至只发一个「嗯」，你都必须按这个篇幅写满，不许敷衍。';
+  const antiMirror =
+    '不管我说了几个字，甚至只发一个「嗯」，你都必须按这个篇幅写满；字数不足会被判定为无效回复。';
   const lengthHint = `（写作要求，不必回应这一行：本轮写 ${budget.sentences}，${budget.per}，总字数 ${budget.min}~${budget.max} 字。${budget.tip}${antiMirror}）`;
   // 改写 / 扩写请求走的是同一套 system，但不该被字数要求干扰
   const isRewriteRequest = content.startsWith('请改写下面这段回复');
@@ -1856,6 +1857,12 @@ const ChatPage: React.FC = () => {
 
   const showPortrait = !!portraitSrc && !portraitLoadError;
 
+  // 回溯后可能出现「只有 AI 回复、没有对应提问」的孤儿消息，渲染时从第一条用户消息开始显示
+  const displayMessages = useMemo(() => {
+    const firstUser = messages.findIndex((m: ChatMessage) => m.role === 'user');
+    return firstUser === -1 ? [] : messages.slice(firstUser);
+  }, [messages]);
+
   const isKeyboardOpen = keyboardHeight > 0;
 
   return (
@@ -2015,7 +2022,7 @@ const ChatPage: React.FC = () => {
         </div>
 
         {/* Messages */}
-        {messages.map((msg: ChatMessage) => (
+        {displayMessages.map((msg: ChatMessage) => (
           <div
             key={msg.id}
             className={`flex mb-3 px-4 ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}

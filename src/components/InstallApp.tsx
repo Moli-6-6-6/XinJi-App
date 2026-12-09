@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { ChevronRight, X } from 'lucide-react';
 
 /** 添加到桌面的三步操作 */
-const STEPS = ['Edge 打开本站', '点右下角：菜单', '点击「添加至手机」并「安装」'];
+const STEPS = ['应用商店下载 Edge 打开本站', '点右下角：菜单', '点击「添加至手机」并「安装」'];
 
 /**
  * 「添加到桌面」入口：点击打开操作步骤弹窗。

@@ -2637,6 +2637,22 @@ async function handleChatList(env: any, user: any, channel = 'chat') {
 
 async function handleChatMessages(env: any, user: any, characterId: string, channel = 'chat') {
   const chatId = chatIdOf(user.id, characterId, channel);
+  // 清理「孤儿回复」：回溯后可能只剩 AI 的回复、没有对应的用户消息，
+  // 这些消息会显示在开场白下面，看起来像聊天记录串位。直接删掉。
+  try {
+    await env.DB.prepare(
+      `DELETE FROM chat_messages
+       WHERE chat_id = ?1 AND role = 'assistant'
+         AND created_at <= COALESCE(
+           (SELECT MIN(created_at) FROM chat_messages WHERE chat_id = ?1 AND role = 'user'),
+           '9999-12-31T23:59:59.999Z'
+         )`,
+    )
+      .bind(chatId)
+      .run();
+  } catch {
+    /* 清理失败不影响读取 */
+  }
   const res: any = await env.DB.prepare(
     'SELECT id, role, content, created_at FROM chat_messages WHERE chat_id = ?1 AND role != \'system\' ORDER BY created_at ASC, rowid ASC LIMIT 500',
   )
