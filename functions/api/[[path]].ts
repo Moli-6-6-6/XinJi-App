@@ -708,6 +708,173 @@ async function handleGiftClaim(request: Request, env: any, user: any) {
   return json({ success: true, amount, coins: balance + amount, characterName: gift.character_name || '' });
 }
 
+// ---------- 角色声音档案 + 关系阶段 ----------
+interface VoiceProfile {
+  dirtyBase: number; // 0~3
+  initiative: 'low' | 'mid' | 'high';
+  tone: string; // 冷嘲 / 炸毛 / 阴阳 / 服软
+  catchphrases: string[];
+}
+
+const VOICE_DIRTY_3 = ['疯批', '病娇', '痞', '浪', '骚', '粗鲁', '混', '野', '暴'];
+const VOICE_DIRTY_0 = ['高冷', '禁欲', '清冷', '克制', '冷淡', '矜贵', '寡言', '克制'];
+const VOICE_HIGH_INIT = ['霸道', '控制', '强势', '占有', '偏执', '病娇', '疯'];
+const VOICE_LOW_INIT = ['高冷', '冷淡', '寡言', '克制', '清冷'];
+
+/** 从角色人设文本推导出一份声音档案（后台可改） */
+function deriveVoiceProfile(row: any): VoiceProfile {
+  const text = [row?.personality, row?.background, row?.appearance].filter(Boolean).join('\n');
+  const has = (list: string[]) => list.some((w) => text.includes(w));
+
+  let dirtyBase = 1;
+  if (has(VOICE_DIRTY_3)) dirtyBase = 3;
+  else if (has(VOICE_DIRTY_0)) dirtyBase = 0;
+  else if (has(['温柔', '软', '粘人'])) dirtyBase = 1;
+
+  let initiative: VoiceProfile['initiative'] = 'mid';
+  if (has(VOICE_HIGH_INIT)) initiative = 'high';
+  else if (has(VOICE_LOW_INIT)) initiative = 'low';
+
+  let tone = '克制';
+  if (has(['炸毛', '暴躁', '脾气'])) tone = '炸毛';
+  else if (has(['阴阳', '嘲', '讥'])) tone = '冷嘲';
+  else if (has(['温柔', '哄', '软'])) tone = '温和';
+
+  const catchphrases = has(['高冷', '克制', '寡言'])
+    ? ['嗯', '说', '行']
+    : has(['痞', '混'])
+      ? ['啧', '行啊', '少废话']
+      : ['……', '嗯', '真的假的'];
+
+  return { dirtyBase, initiative, tone, catchphrases };
+}
+
+const STAGE_LABEL = ['陌生', '试探', '熟悉', '亲近', '亲密'];
+const STAGE_CALL = ['你', '你', '你', '宝宝', '老婆'];
+
+function clamp(n: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, n));
+}
+
+/** 关系阶段：消息数 + 亲密场景次数决定，30 天不聊降一阶 */
+function computeStage(totalMessages: number, intimacyCount: number, lastActive: string): number {
+  let stage = 0;
+  if (totalMessages >= 20) stage = 1;
+  if (totalMessages >= 60) stage = 2;
+  if (totalMessages >= 150 && intimacyCount >= 3) stage = 3;
+  if (totalMessages >= 300 && intimacyCount >= 10) stage = 4;
+  if (lastActive) {
+    const days = (Date.now() - Date.parse(lastActive)) / 86400000;
+    if (days > 30) stage = Math.max(0, stage - 1);
+  }
+  return stage;
+}
+
+/** 当前生效的档位：基础档 + 阶段加成，带护栏（最多比基础高 2 档） */
+function effectiveDirty(base: number, stage: number): number {
+  const bonus = stage >= 4 ? 2 : stage >= 3 ? 1 : 0;
+  return clamp(base + bonus, 0, 3);
+}
+
+function effectiveInitiative(base: VoiceProfile['initiative'], stage: number): VoiceProfile['initiative'] {
+  if (stage >= 3) return 'high';
+  if (stage >= 2 && base === 'low') return 'mid';
+  return base;
+}
+
+function buildVoiceSystem(voice: VoiceProfile, stage: number): string {
+  const dirty = effectiveDirty(voice.dirtyBase, stage);
+  const init = effectiveInitiative(voice.initiative, stage);
+  const call = STAGE_CALL[stage];
+  const dirtyDesc =
+    dirty === 0
+      ? '基本不说脏话，最多冷嘲一句'
+      : dirty === 1
+        ? '偶尔一句脏话，点到为止'
+        : dirty === 2
+          ? '情动或生气时会说脏话，不回避身体部位'
+          : '说话很糙，脏话和露骨词张口就来';
+  const initDesc =
+    init === 'high'
+      ? '会主动追问、吃醋、发难、下命令'
+      : init === 'mid'
+        ? '偶尔主动找话题'
+        : '话少，基本等你开口';
+
+  return [
+    `【当前关系阶段：${stage} ${STAGE_LABEL[stage]}】`,
+    `- 你们已经聊了${stage === 0 ? '没多久，还不熟' : stage === 1 ? '一段时间，还在互相试探' : stage === 2 ? '不少，已经很熟' : stage === 3 ? '很久，关系很亲近' : '很久，像老夫老妻'}。`,
+    `- 称呼对方：${call}`,
+    `- 说话方式：${voice.tone}；常用语气词：${voice.catchphrases.join('、')}`,
+    `- 粗口/露骨程度：${dirty}/3（${dirtyDesc}）`,
+    `- 主动性：${initDesc}`,
+    '- 注意：阶段只影响亲密度和放开的程度，不改变角色原本的性格与说话方式；不要突然变成另一个人。',
+  ].join('\n');
+}
+
+async function loadVoiceAndStage(env: any, user: any, characterId: string, channel: string) {  try {
+    const chatId = chatIdOf(user.id, characterId, channel === 'phone' ? 'phone' : 'chat');
+    const charRow: any = await env.DB.prepare(
+      'SELECT id, personality, background, appearance, voice FROM characters WHERE id = ?1',
+    )
+      .bind(characterId)
+      .first();
+    if (!charRow) return { system: '', stage: 0 };
+
+    // 声音档案：没有就自动生成并落库，后台可改
+    let voice: VoiceProfile | null = null;
+    if (charRow.voice) {
+      try {
+        voice = JSON.parse(String(charRow.voice));
+      } catch {
+        voice = null;
+      }
+    }
+    if (!voice) {
+      voice = deriveVoiceProfile(charRow);
+      try {
+        await env.DB.prepare('UPDATE characters SET voice = ?1 WHERE id = ?2')
+          .bind(JSON.stringify(voice), characterId)
+          .run();
+      } catch {
+        /* 落库失败不影响本次对话 */
+      }
+    }
+
+    // 统计消息数与亲密场景次数（主聊天 + 手机聊天都算）
+    const mainId = chatIdOf(user.id, characterId, 'chat');
+    const phoneId = chatIdOf(user.id, characterId, 'phone');
+    const stats: any = await env.DB.prepare(
+      `SELECT
+         (SELECT COUNT(1) FROM chat_messages WHERE chat_id IN (?1, ?2) AND role != 'system') AS total,
+         (SELECT COUNT(1) FROM chat_messages WHERE chat_id IN (?1, ?2) AND role != 'system'
+            AND (content LIKE '%吻%' OR content LIKE '%脱%' OR content LIKE '%操%' OR content LIKE '%穴%'
+              OR content LIKE '%呻吟%' OR content LIKE '%胸%' OR content LIKE '%腿%' OR content LIKE '%摸%')) AS intimacy`,
+    )
+      .bind(mainId, phoneId)
+      .first();
+    const total = Number(stats?.total || 0);
+    const intimacy = Number(stats?.intimacy || 0);
+    const chatRow: any = await env.DB.prepare('SELECT updated_at FROM chats WHERE id = ?1')
+      .bind(chatId)
+      .first();
+    const stage = computeStage(total, intimacy, String(chatRow?.updated_at || ''));
+
+    try {
+      await env.DB.prepare('UPDATE chats SET stage = ?1, intimacy_count = ?2 WHERE id = ?3')
+        .bind(stage, intimacy, chatId)
+        .run();
+    } catch {
+      /* 统计失败不影响对话 */
+    }
+
+    return { system: buildVoiceSystem(voice, stage), stage };
+  } catch {
+    return { system: '', stage: 0 };
+  }
+}
+
+
 const LINK_DAILY_LIMIT = 3;
 
 /** 处理分享链接：限额、去重、抓正文；返回要注入的 system 文案 */
@@ -1194,6 +1361,12 @@ async function handleChat(request: Request, env: any, ctx?: any) {
     linkSystem = '';
   }
 
+  // 声音档案 + 关系阶段：决定这一轮角色放开到什么程度
+  const voiceInfo = characterId
+    ? await loadVoiceAndStage(env, user, characterId, mode === 'phone' ? 'phone' : 'chat')
+    : { system: '', stage: 0 };
+  const voiceSystem = voiceInfo.system;
+
   // 顺序固定：system 提示词 → 前情提要 → 完整历史，绝不做滑动窗口裁剪
   // 手机模式：主聊天摘要 + 手机规则 + 手机端最近 15 条 + 当前输入（只发一次请求）
   let trimmed: any[] = [];
@@ -1237,6 +1410,7 @@ async function handleChat(request: Request, env: any, ctx?: any) {
       ...(summaryContent ? [{ role: 'system', content: summaryContent }] : []),
       ...(memorySystem ? [{ role: 'system', content: memorySystem }] : []),
       { role: 'system', content: phoneRules },
+      ...(voiceSystem ? [{ role: 'system', content: voiceSystem }] : []),
       ...(linkSystem ? [{ role: 'system', content: linkSystem }] : []),
       ...phoneHistory.map((m: any) => ({ role: m.role, content: String(m.content || '') })),
       ...(currentInput ? [{ role: 'user', content: currentInput }] : []),
@@ -1247,6 +1421,7 @@ async function handleChat(request: Request, env: any, ctx?: any) {
       ...(summaryContent ? [{ role: 'system', content: summaryContent }] : []),
       ...(memorySystem ? [{ role: 'system', content: memorySystem }] : []),
       ...(linkSystem ? [{ role: 'system', content: linkSystem }] : []),
+      ...(voiceSystem ? [{ role: 'system', content: voiceSystem }] : []),
       ...dialogMessages,
     ];
   }
@@ -4495,6 +4670,27 @@ export const onRequest = async (ctx: any): Promise<Response> => {
         .bind(user.id)
         .first();
       return json({ user: toUser(row) });
+    }
+
+    const voiceMatch = path.match(/^\/admin\/characters\/([^/]+)\/voice$/);
+    if (voiceMatch && (method === 'PATCH' || method === 'POST')) {
+      const user = await getSessionUser(env, request);
+      if (!user || user.role !== 'admin') return fail('无权限', 403);
+      const cid = decodeURIComponent(voiceMatch[1]);
+      const body: any = await request.json().catch(() => ({}));
+      const dirtyBase = clamp(Number(body?.dirtyBase ?? 1), 0, 3);
+      const initiative = ['low', 'mid', 'high'].includes(String(body?.initiative))
+        ? String(body.initiative)
+        : 'mid';
+      const tone = String(body?.tone || '克制').slice(0, 8);
+      const catchphrases = Array.isArray(body?.catchphrases)
+        ? body.catchphrases.map((x: any) => String(x).slice(0, 6)).slice(0, 5)
+        : ['嗯', '说'];
+      const voice = { dirtyBase, initiative, tone, catchphrases };
+      await env.DB.prepare('UPDATE characters SET voice = ?1 WHERE id = ?2')
+        .bind(JSON.stringify(voice), cid)
+        .run();
+      return json({ ok: true, voice });
     }
 
     if (path === '/invites' && method === 'GET') {
