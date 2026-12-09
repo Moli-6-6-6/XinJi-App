@@ -712,6 +712,7 @@ export default function PhoneChatPage() {
   const startLongPress = (message: PhoneMessage, index: number) => {
     if (longPressTimer.current) window.clearTimeout(longPressTimer.current);
     longPressTimer.current = window.setTimeout(() => {
+      try { window.getSelection()?.removeAllRanges(); } catch { /* 忽略 */ }
       setActionTarget({ message, index });
     }, 450);
   };
@@ -853,7 +854,7 @@ export default function PhoneChatPage() {
                 </div>
               ) : (
                 <div
-                  className={`chat-bubble select-text touch-auto [-webkit-touch-callout:default] flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                  className={`chat-bubble touch-auto flex select-none [-webkit-touch-callout:none] ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
                   onTouchStart={() => startLongPress(m, i)}
                   onTouchEnd={cancelLongPress}
                   onTouchMove={cancelLongPress}
@@ -984,7 +985,7 @@ export default function PhoneChatPage() {
                     </div>
                   ) : (
                     <div
-                      className={`chat-bubble select-text touch-auto [-webkit-touch-callout:default] max-w-[72%] whitespace-pre-wrap break-words rounded-lg px-3 py-2 text-[15px] leading-6 ${
+                      className={`chat-bubble touch-auto max-w-[72%] whitespace-pre-wrap break-words rounded-lg px-3 py-2 text-[15px] leading-6 select-none [-webkit-touch-callout:none] ${
                         m.role === 'user' ? 'bg-[#95ec69] text-gray-900' : 'bg-white text-gray-900'
                       }`}
                     >

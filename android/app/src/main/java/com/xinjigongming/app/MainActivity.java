@@ -25,8 +25,8 @@ public class MainActivity extends BridgeActivity {
         controller.setAppearanceLightStatusBars(false);
         controller.setAppearanceLightNavigationBars(false);
 
-        // Android WebView 会绕过部分网页 CSS，直接为图片弹出系统长按菜单。
-        // 只在命中图片时消费长按；输入框仍可使用系统的选择、复制和粘贴。
+        // Android WebView 会绕过部分网页 CSS，直接为图片和文字弹出系统长按菜单。
+        // 规则：输入框放行（保留系统长按选择、复制、粘贴），其余全部消费长按。
         WebView webView = getBridge().getWebView();
         webView.setOnLongClickListener(v -> {
             WebView.HitTestResult hitTestResult = webView.getHitTestResult();
@@ -34,8 +34,12 @@ public class MainActivity extends BridgeActivity {
                 return false;
             }
             int type = hitTestResult.getType();
-            return type == WebView.HitTestResult.IMAGE_TYPE
-                    || type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE;
+            if (type == WebView.HitTestResult.EDIT_TEXT_TYPE) {
+                return false;
+            }
+            // 图片、气泡文字、链接一律不弹系统菜单；
+            // 只拦系统长按行为，不影响 JS 的 touch 事件，前端自定义菜单照常触发。
+            return true;
         });
     }
 }

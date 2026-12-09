@@ -264,13 +264,12 @@ textarea,
   touch-action: auto !important;
 }
 
-/* 聊天气泡白名单：恢复长按选中，其他区域仍保持全局防误触 */
-#root .chat-bubble.select-text,
-#root .chat-bubble.select-text * {
-  -webkit-touch-callout: default !important;
-  -webkit-user-select: text !important;
-  user-select: text !important;
-  touch-action: auto !important;
+/* 聊天气泡：禁止长按选中与系统菜单，统一走自定义长按菜单（复制需求由菜单里的复制按钮覆盖） */
+#root .chat-bubble,
+#root .chat-bubble * {
+  -webkit-touch-callout: none !important;
+  -webkit-user-select: none !important;
+  user-select: none !important;
 }
 
 /* iOS 聚焦输入框会自动放大页面，强制 16px 避免视口被撑开导致布局崩坏 */

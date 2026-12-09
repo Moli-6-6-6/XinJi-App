@@ -1495,6 +1495,7 @@ const ChatPage: React.FC = () => {
       longPressTimerRef.current = setTimeout(() => {
         try {
           longPressTriggeredRef.current = true;
+          try { window.getSelection()?.removeAllRanges(); } catch { /* 忽略 */ }
           setLongPressMsgId(msgId);
           const rect = target.getBoundingClientRect();
           if (!rect || typeof rect.left !== 'number' || typeof rect.top !== 'number') return;
@@ -2044,7 +2045,7 @@ const ChatPage: React.FC = () => {
               </div>
             ) : msg.role === 'assistant' ? (
               <div
-                className="chat-bubble select-text touch-auto [-webkit-touch-callout:default] relative max-w-[80%]"
+                className="chat-bubble touch-auto relative max-w-[80%] select-none [-webkit-touch-callout:none]"
                 onTouchStart={(e) => handleBubbleTouchStart(msg.id, e)}
                 onTouchEnd={handleBubbleTouchEnd}
                 onTouchMove={handleBubbleTouchMove}
@@ -2061,7 +2062,7 @@ const ChatPage: React.FC = () => {
               <LinkCard url={getLinkUrl(msg.content)} />
             ) : (
               <div
-                className="chat-bubble select-text touch-auto [-webkit-touch-callout:default] max-w-[80%] rounded-2xl rounded-tr-md px-[14px] py-[10px] text-white text-sm whitespace-pre-wrap"
+                className="chat-bubble touch-auto max-w-[80%] rounded-2xl rounded-tr-md px-[14px] py-[10px] text-white text-sm whitespace-pre-wrap select-none [-webkit-touch-callout:none]"
                 style={{ background: 'rgba(55, 55, 55, 0.92)', backdropFilter: 'blur(8px)', lineHeight: 1.6 } as React.CSSProperties}
                 onTouchStart={(e) => handleBubbleTouchStart(msg.id, e)}
                 onTouchEnd={handleBubbleTouchEnd}
