@@ -1,9 +1,9 @@
 name: Build Android APK
 
+# 已暂停自动打包：不再由 push tag 触发，只保留手动运行入口。
+# 网页版部署不受影响；需要打 APK 时在 Actions 页面点 Run workflow 即可。
 on:
-  push:
-    tags:
-      - 'v*'
+  workflow_dispatch:
 
 env:
   GRADLE_OPTS: -Dorg.gradle.internal.repository.max.tentatives=6 -Dorg.gradle.internal.repository.initial.backoff=5000

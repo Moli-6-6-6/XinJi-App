@@ -1,0 +1,313 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html, body {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  background: hsl(0 0% 100%);
+  color: hsl(222 47% 11%);
+}
+
+/* 根节点跟随 body 的内容盒高度。
+   注意：body 上有安全区 padding，如果这里再写 min-height:100dvh，
+   两者相加会顶出视口，底部导航会被裁掉一半。 */
+#root {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 全面屏安全区适配：避免内容被挖孔屏 / 手势条遮挡
+   Android WebView 不认 env(safe-area-inset-*)，所以优先用 JS 注入的高度（--safe-top），
+   浏览器 / iOS 再回退到 env()。背景仍然铺满，只有内容被推下来。 */
+body {
+  padding-top: var(--safe-top, env(safe-area-inset-top));
+  padding-bottom: var(--safe-bottom, env(safe-area-inset-bottom));
+}
+
+/* 全局暗黑模式基础色 */
+html.dark,
+html.dark body,
+html.dark #root {
+  background: #0a0a0a;
+  color: #f5f5f5;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+button {
+  font-family: inherit;
+}
+
+/* 轻提示：黑色小胶囊，自动消失，不显示图标和关闭按钮 */
+[data-sonner-toaster] {
+  width: 250px !important;
+  --width: 250px !important;
+  left: calc(50% - 125px) !important;
+  right: auto !important;
+  transform: none !important;
+}
+[data-sonner-toast].xj-toast {
+  gap: 0 !important;
+  align-items: center;
+  justify-content: center;
+}
+[data-sonner-toast] [data-icon],
+[data-sonner-toast] [data-close-button] {
+  display: none !important;
+}
+@media (max-width: 600px) {
+  [data-sonner-toaster] {
+    left: calc(50% - 125px) !important;
+    right: auto !important;
+    transform: none !important;
+  }
+  [data-sonner-toaster] [data-sonner-toast] {
+    width: 100% !important;
+    left: 0 !important;
+    right: 0 !important;
+  }
+}
+
+/* Pull refresh spinner */
+.pull-refresh-indicator {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: hsl(215 16% 47%);
+  font-size: 12px;
+  overflow: hidden;
+  transition: height 0.2s ease, opacity 0.2s ease;
+}
+
+.pull-refresh-indicator-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.pull-refresh-spinner {
+  width: 18px;
+  height: 18px;
+  border: 2px solid hsl(210 40% 90%);
+  border-top-color: hsl(0, 0%, 35%);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+/* 管理员顶部提醒条：滑入 + 倒计时进度 */
+@keyframes xj-banner-in {
+  from { opacity: 0; transform: translateY(-10px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes xj-banner-progress {
+  from { width: 100%; }
+  to { width: 0%; }
+}
+
+.xj-banner-enter {
+  animation: xj-banner-in 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.xj-banner-progress {
+  animation: xj-banner-progress 5s linear forwards;
+}
+
+/* Hide scrollbar for snap pages */
+.scrollbar-hidden::-webkit-scrollbar { display: none; }
+.scrollbar-hidden { -ms-overflow-style: none; scrollbar-width: none; }
+
+/* 滚动横幅（官方弹幕）：两段相同内容首尾相接，位移 -50% 实现无缝循环 */
+@keyframes xj-marquee {
+  from { transform: translate3d(0, 0, 0); }
+  to { transform: translate3d(-50%, 0, 0); }
+}
+
+.xj-marquee-track {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  animation-name: xj-marquee;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+  will-change: transform;
+}
+
+.xj-marquee-chunk {
+  flex: 0 0 auto;
+  padding-right: 2.5rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .xj-marquee-track {
+    animation: none;
+  }
+}
+
+/* 手机聊天的转账卡片：发送入场、收款对勾、详情卡片上滑 */
+.xj-transfer-card {
+  --xj-transfer-bg: #fa9d3b;
+  position: relative;
+  background-color: var(--xj-transfer-bg);
+}
+
+/* 小尾巴指向头像：右侧是用户，左侧是角色 */
+.xj-transfer-card::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: -6px;
+  width: 0;
+  height: 0;
+  transform: translateY(-50%);
+  border-top: 7px solid transparent;
+  border-bottom: 7px solid transparent;
+  border-left: 7px solid var(--xj-transfer-bg);
+}
+
+/* 已被接收 / 已收款：微信会把整张卡换成浅橙底色，而不是灰色 */
+.xj-transfer-card--accepted {
+  --xj-transfer-bg: #fce1c3;
+}
+
+.xj-transfer-card--left::after {
+  right: auto;
+  left: -6px;
+  border-left: 0;
+  border-right: 7px solid var(--xj-transfer-bg);
+}
+
+@keyframes xj-transfer-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.xj-transfer-in {
+  animation: xj-transfer-in 0.3s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+@keyframes xj-transfer-pop {
+  0% { opacity: 0; transform: scale(0.4); }
+  60% { opacity: 1; transform: scale(1.15); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+.xj-transfer-pop {
+  animation: xj-transfer-pop 0.35s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes xj-sheet-up {
+  from { transform: translateY(100%); }
+  to { transform: translateY(0); }
+}
+
+.xj-sheet-up {
+  animation: xj-sheet-up 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes xj-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.xj-fade-in {
+  animation: xj-fade-in 0.2s ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .xj-transfer-in,
+  .xj-transfer-pop,
+  .xj-sheet-up,
+  .xj-fade-in {
+    animation: none;
+  }
+}
+
+/* 移动端防误触 v2：全局禁止长按选中与系统菜单，输入框放行 */
+html,
+body {
+  -webkit-touch-callout: none !important;
+  -webkit-user-select: none !important;
+  user-select: none !important;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: pan-y;
+  overscroll-behavior-y: none;
+}
+
+#root,
+#root *:not(input):not(textarea):not([contenteditable='true']) {
+  -webkit-touch-callout: none !important;
+  -webkit-user-select: none !important;
+  user-select: none !important;
+  -webkit-tap-highlight-color: transparent;
+}
+
+input,
+textarea,
+[contenteditable='true'] {
+  -webkit-touch-callout: default !important;
+  -webkit-user-select: text !important;
+  user-select: text !important;
+  touch-action: auto !important;
+}
+
+/* 聊天气泡白名单：恢复长按选中，其他区域仍保持全局防误触 */
+#root .chat-bubble.select-text,
+#root .chat-bubble.select-text * {
+  -webkit-touch-callout: default !important;
+  -webkit-user-select: text !important;
+  user-select: text !important;
+  touch-action: auto !important;
+}
+
+/* iOS 聚焦输入框会自动放大页面，强制 16px 避免视口被撑开导致布局崩坏 */
+input,
+textarea {
+  font-size: 16px !important;
+}
+
+/* 角色卡片底部渐变遮罩：保证压在图片上的人名/简介清晰可读 */
+.card-bottom-mask {
+  background: linear-gradient(
+    to top,
+    rgba(0, 0, 0, 0.92) 0%,
+    rgba(0, 0, 0, 0.72) 35%,
+    rgba(0, 0, 0, 0.28) 70%,
+    rgba(0, 0, 0, 0) 100%
+  );
+}
+
+/* 压在立绘上的白色文字：不依赖黑底，靠阴影保证任何亮度下都能看清 */
+.text-on-photo {
+  text-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.6),
+    0 0 10px rgba(0, 0, 0, 0.35);
+}
+
+/* 禁止所有 img 和 svg 的长按菜单及拖拽 */
+img, svg {
+  -webkit-touch-callout: none !important;
+  -webkit-user-select: none !important;
+  user-select: none !important;
+  pointer-events: none !important; /* 彻底变成幽灵 */
+}
+
+/* 保证输入框所在的父级容器没有长按干扰 */
+input, textarea {
+  -webkit-touch-callout: default !important;
+  -webkit-user-select: text !important;
+  user-select: text !important;
+}

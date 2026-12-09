@@ -1,0 +1,131 @@
+name: Build Android APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+env:
+  GRADLE_OPTS: -Dorg.gradle.internal.repository.max.tentatives=6 -Dorg.gradle.internal.repository.initial.backoff=5000
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build web assets
+        run: npm run build
+
+      - name: Add Android platform (if not present)
+        run: |
+          if [ ! -d android ]; then
+            npx cap add android
+          fi
+
+      - name: Sync web assets to Android
+        run: npx cap sync android
+
+      - name: Decode keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > android/app/keystore.jks
+          ls -l android/app/keystore.jks
+
+      - name: Write keystore.properties
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          cat > android/app/keystore.properties <<EOF
+          storeFile=keystore.jks
+          storePassword=$KEYSTORE_PASSWORD
+          keyAlias=$KEY_ALIAS
+          keyPassword=$KEY_PASSWORD
+          EOF
+
+      - name: Inject release signing config into build.gradle
+        run: |
+          python3 - <<'PY'
+          import re
+          path = 'android/app/build.gradle'
+          with open(path, 'r', encoding='utf-8') as f:
+              content = f.read()
+
+          # 已配置过签名则跳过
+          if 'signingConfigs.release' in content or 'signingConfig signingConfigs.release' in content:
+              print('signing config already present, skip patching')
+          else:
+              # 1) 在 buildTypes 之前插入 keystore.properties 加载 + signingConfigs.release
+              props_block = '''    def keystorePropertiesFile = rootProject.file("app/keystore.properties")
+              def keystoreProperties = new Properties()
+              keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
+
+              signingConfigs {
+                  release {
+                      storeFile file(keystoreProperties['storeFile'])
+                      storePassword keystoreProperties['storePassword']
+                      keyAlias keystoreProperties['keyAlias']
+                      keyPassword keystoreProperties['keyPassword']
+                  }
+              }
+
+          '''
+              # 找到第一个 buildTypes { 行，在其前插入属性加载与签名配置
+              m = re.search(r'^(\s*)buildTypes\s*\{', content, re.M)
+              if not m:
+                  raise SystemExit('buildTypes block not found in build.gradle')
+              indent = m.group(1)
+              insert = props_block.replace('\n    ', '\n' + indent).rstrip() + '\n'
+              content = content[:m.start()] + insert + content[m.start():]
+
+              # 锚定只在 buildTypes.release 出现的 minifyEnabled true，避免误命中 signingConfigs.release
+              content = re.sub(
+                  r'^(\s*)(minifyEnabled\s+true)',
+                  r'\1signingConfig signingConfigs.release\n\1\2',
+                  content,
+                  count=1,
+                  flags=re.M,
+              )
+
+              with open(path, 'w', encoding='utf-8') as f:
+                  f.write(content)
+              print('build.gradle patched for release signing')
+          PY
+
+      - name: Make gradlew executable
+        run: chmod +x android/gradlew
+
+      - name: Build signed release APK
+        working-directory: android
+        run: ./gradlew assembleRelease --no-daemon
+
+      - name: Stage APK for release
+        run: |
+          cp android/app/build/outputs/apk/release/app-release.apk ./app-release.apk
+          ls -l ./app-release.apk
+
+      - name: Upload APK to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: app-release.apk
+          generate_release_notes: true
