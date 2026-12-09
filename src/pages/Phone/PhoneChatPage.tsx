@@ -1059,6 +1059,10 @@ export default function PhoneChatPage() {
           }}
           className="flex-1 w-full min-w-0 bg-transparent p-0 m-0 h-[24px] leading-[24px] outline-none focus:ring-0 border-none text-base"
           placeholder="自由输入..."
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="off"
+          spellCheck={false}
         />
         <div className="shrink-0">
           <button

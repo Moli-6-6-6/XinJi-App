@@ -2275,6 +2275,10 @@ const ChatPage: React.FC = () => {
               }}
               placeholder="自由输入..."
               rows={1}
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
               className="chat-textarea flex-1 min-w-0 min-h-[40px] max-h-32 overflow-y-auto resize-none rounded-2xl bg-transparent px-2.5 py-[9px] text-sm leading-6 text-white placeholder:text-white/40 outline-none"
             />
 
