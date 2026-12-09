@@ -710,7 +710,8 @@ async function handleGiftClaim(request: Request, env: any, user: any) {
 
 // ---------- 角色声音档案 + 关系阶段 ----------
 interface VoiceProfile {
-  dirtyBase: number; // 0~3
+  dirtyBase: number; // 粗口程度 0~3
+  explicitBase: number; // 露骨程度 0~3
   initiative: 'low' | 'mid' | 'high';
   tone: string; // 冷嘲 / 炸毛 / 阴阳 / 服软
   catchphrases: string[];
@@ -746,7 +747,7 @@ function deriveVoiceProfile(row: any): VoiceProfile {
       ? ['啧', '行啊', '少废话']
       : ['……', '嗯', '真的假的'];
 
-  return { dirtyBase, initiative, tone, catchphrases };
+  return { dirtyBase, explicitBase: dirtyBase, initiative, tone, catchphrases };
 }
 
 function clamp(n: number, min: number, max: number): number {
@@ -754,7 +755,8 @@ function clamp(n: number, min: number, max: number): number {
 }
 
 function buildVoiceSystem(voice: VoiceProfile): string {
-  const dirty = clamp(voice.dirtyBase, 0, 3);
+  const dirty = clamp(Number(voice.dirtyBase ?? 1), 0, 3);
+  const explicit = clamp(Number(voice.explicitBase ?? voice.dirtyBase ?? 1), 0, 3);
   const init = voice.initiative;
   const dirtyDesc =
     dirty === 0
@@ -762,8 +764,16 @@ function buildVoiceSystem(voice: VoiceProfile): string {
       : dirty === 1
         ? '偶尔一句脏话，点到为止'
         : dirty === 2
-          ? '情动或生气时会说脏话，不回避身体部位'
-          : '说话很糙，脏话和露骨词张口就来';
+          ? '情动或生气时会说脏话'
+          : '说话很糙，脏话张口就来';
+  const explicitDesc =
+    explicit === 0
+      ? '亲密描写只写氛围，不写身体细节'
+      : explicit === 1
+        ? '点到为止，不直呼部位'
+        : explicit === 2
+          ? '直呼身体部位，不回避细节'
+          : '细节全写，动作、触感、体液都不省略';
   const initDesc =
     init === 'high'
       ? '会主动追问、吃醋、发难、下命令'
@@ -774,7 +784,8 @@ function buildVoiceSystem(voice: VoiceProfile): string {
   return [
     '【你的说话方式】',
     `- 语气：${voice.tone}；常用语气词：${voice.catchphrases.join('、')}`,
-    `- 粗口/露骨程度：${dirty}/3（${dirtyDesc}）`,
+    `- 粗口程度：${dirty}/3（${dirtyDesc}）`,
+    `- 露骨程度：${explicit}/3（${explicitDesc}）`,
     `- 主动性：${initDesc}`,
     '- 这是你一贯的说话方式，不要因为场景变化就变成另一个人。',
   ].join('\n');
@@ -1886,7 +1897,7 @@ const rowToCharacter = (r: any) => ({
   personality: r.personality || undefined,
   appearance: r.appearance || undefined,
   background: r.background || undefined,
-  opening: r.opening || undefined,
+  voice: r.voice || undefined,
   tags: r.tags ? JSON.parse(r.tags) : [],
   cardTags: r.card_tags || '',
   portraitUrl: r.portrait_url || undefined,
@@ -1953,6 +1964,7 @@ const columnsToCharacter = (c: any) => ({
   personality: c.personality || undefined,
   appearance: c.appearance || undefined,
   background: c.background || undefined,
+  voice: c.voice || undefined,
   opening: c.opening || undefined,
   tags: c.tags ? JSON.parse(c.tags) : [],
   cardTags: c.cardTags || '',
@@ -4699,6 +4711,7 @@ export const onRequest = async (ctx: any): Promise<Response> => {
       const cid = decodeURIComponent(voiceMatch[1]);
       const body: any = await request.json().catch(() => ({}));
       const dirtyBase = clamp(Number(body?.dirtyBase ?? 1), 0, 3);
+      const explicitBase = clamp(Number(body?.explicitBase ?? dirtyBase), 0, 3);
       const initiative = ['low', 'mid', 'high'].includes(String(body?.initiative))
         ? String(body.initiative)
         : 'mid';
@@ -4706,7 +4719,7 @@ export const onRequest = async (ctx: any): Promise<Response> => {
       const catchphrases = Array.isArray(body?.catchphrases)
         ? body.catchphrases.map((x: any) => String(x).slice(0, 6)).slice(0, 5)
         : ['嗯', '说'];
-      const voice = { dirtyBase, initiative, tone, catchphrases };
+      const voice = { dirtyBase, explicitBase, initiative, tone, catchphrases };
       await env.DB.prepare('UPDATE characters SET voice = ?1 WHERE id = ?2')
         .bind(JSON.stringify(voice), cid)
         .run();

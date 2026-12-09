@@ -53,8 +53,13 @@ const CharacterEditPage = () => {
   const [showBackground, setShowBackground] = useState(true);
   const [background, setBackground] = useState('');
 
-  // 角色设定：把原来的 性格人设 / 外貌描写 / 背景故事 合并成一段文本编辑
-  const [settingText, setSettingText] = useState('');
+  // 说话方式（结构化，下拉选择）
+  const [voiceTone, setVoiceTone] = useState('克制');
+  const [voiceCatch, setVoiceCatch] = useState('嗯、说');
+  const [voiceDirty, setVoiceDirty] = useState(1);
+  const [voiceExplicit, setVoiceExplicit] = useState(1);
+  const [voiceInit, setVoiceInit] = useState<'low' | 'mid' | 'high'>('mid');
+  const [sections, setSections] = useState({ appearance: '', personality: '', background: '' });
 
   const [opening, setOpening] = useState('');
   const [portraitUrl, setPortraitUrl] = useState('');
@@ -108,15 +113,34 @@ const CharacterEditPage = () => {
       setAppearance(c.appearance || '');
       setShowBackground(c.showBackground !== false);
       setBackground(c.background || '');
-      setSettingText(
-        [
-          c.personality ? `【性格】${c.personality}` : '',
-          c.appearance ? `【外貌】${c.appearance}` : '',
-          c.background ? `【背景】${c.background}` : '',
-        ]
-          .filter(Boolean)
-          .join('\n\n'),
-      );
+
+      // 结构化的三段：老数据可能把【性格】【外貌】【背景】都塞在 personality 里，这里拆开
+      const legacy = String(c.personality || '');
+      const pick = (label: string, nextLabel?: string): string => {
+        const i = legacy.indexOf(label);
+        if (i < 0) return '';
+        const rest = legacy.slice(i + label.length);
+        const end = nextLabel ? rest.indexOf(nextLabel) : -1;
+        return (end >= 0 ? rest.slice(0, end) : rest).trim();
+      };
+      setSections({
+        personality: legacy.includes('【性格】') ? pick('【性格】', '【外貌】') : legacy,
+        appearance: String(c.appearance || '') || pick('【外貌】', '【背景】'),
+        background: String(c.background || '') || pick('【背景】'),
+      });
+      // 说话方式：优先用已保存的 voice
+      try {
+        const v: any = typeof (c as any).voice === 'string' ? JSON.parse((c as any).voice) : (c as any).voice;
+        if (v) {
+          if (v.tone) setVoiceTone(String(v.tone));
+          if (Array.isArray(v.catchphrases) && v.catchphrases.length) setVoiceCatch(v.catchphrases.join('、'));
+          if (typeof v.dirtyBase === 'number') setVoiceDirty(v.dirtyBase);
+          if (typeof v.explicitBase === 'number') setVoiceExplicit(v.explicitBase);
+          if (v.initiative === 'low' || v.initiative === 'mid' || v.initiative === 'high') setVoiceInit(v.initiative);
+        }
+      } catch {
+        /* 忽略脏数据 */
+      }
       setOpening(c.opening || '');
       setPortraitUrl(c.portraitUrl || '');
     };
@@ -162,29 +186,30 @@ const CharacterEditPage = () => {
       cardTags: normalizedCardTags,
       showSummary,
       showPersonality,
-      personality: settingText.trim(),
+      personality: sections.personality.trim(),
       showAppearance,
-      appearance: '',
+      appearance: sections.appearance.trim(),
       showBackground,
-      background: '',
+      background: sections.background.trim(),
       opening: opening.trim(),
       portraitUrl: portraitUrl.trim() || undefined,
     };
 
     try {
+      let savedId = String(id || '');
       if (isEdit) {
         await characterApi.update(String(id), patch);
         toast.success('保存成功');
       } else {
-        await characterApi.create({
+        const created: any = await characterApi.create({
           name: name.trim(),
           gender,
           tags: patch.tags,
           summary: summary.trim(),
           cardTags: normalizedCardTags || undefined,
-          personality: settingText.trim() || undefined,
-          appearance: undefined,
-          background: undefined,
+          personality: sections.personality.trim() || undefined,
+          appearance: sections.appearance.trim() || undefined,
+          background: sections.background.trim() || undefined,
           opening: opening.trim() || undefined,
           portraitUrl: portraitUrl.trim() || undefined,
           visibility,
@@ -193,7 +218,28 @@ const CharacterEditPage = () => {
           showAppearance,
           showBackground,
         });
+        savedId = String(created?.id || '');
         toast.success('角色创建成功');
+      }
+
+      // 说话方式：结构化字段单独保存
+      if (savedId) {
+        await fetch(`/api/admin/characters/${encodeURIComponent(savedId)}/voice`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({
+            tone: voiceTone,
+            catchphrases: voiceCatch
+              .split(/[、,，\s]+/)
+              .map((x) => x.trim())
+              .filter(Boolean)
+              .slice(0, 5),
+            dirtyBase: voiceDirty,
+            explicitBase: voiceExplicit,
+            initiative: voiceInit,
+          }),
+        }).catch(() => {});
       }
 
       if (location.pathname.startsWith('/admin/')) {
@@ -229,7 +275,7 @@ const CharacterEditPage = () => {
   // 数据加载或内容变化后重新计算高度，保证完整展示内容
   useEffect(() => {
     contentRef.current?.querySelectorAll('textarea').forEach(autoGrow);
-  }, [summary, settingText, personality, appearance, background, opening]);
+  }, [summary, sections.appearance, sections.personality, sections.background, opening]);
 
   return (
     <div className="h-full overflow-y-auto bg-[#f2f3f5]">
@@ -310,7 +356,84 @@ const CharacterEditPage = () => {
             </p>
           </section>
 
-          {/* 角色设定（合并原来的性格人设 / 外貌描写 / 背景故事） */}
+          {/* 说话方式（下拉选择，决定角色怎么说话） */}
+          <section>
+            <h2 className="mb-3 pl-1 text-[17px] font-semibold text-gray-900">
+              说话方式<span className="ml-2 text-[13px] font-normal text-gray-400">决定他说话的语气和尺度</span>
+            </h2>
+            <div className="space-y-4 rounded-[22px] bg-white px-5 py-4">
+              <div>
+                <label className="mb-1 block text-[13px] font-medium text-gray-700">语气</label>
+                <select
+                  value={voiceTone}
+                  onChange={(e) => setVoiceTone(e.target.value)}
+                  className="w-full rounded-xl bg-[#f5f6f7] px-3 py-2.5 text-[15px] text-gray-900 focus:outline-none"
+                >
+                  {['克制', '冷嘲', '炸毛', '温和', '痞', '慵懒', '强势'].map((t) => (
+                    <option key={t} value={t}>{t}</option>
+                  ))}
+                </select>
+                <p className="mt-1 text-[12px] text-gray-400">他说话给人的感觉，比如：克制、冷嘲、炸毛、温和</p>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[13px] font-medium text-gray-700">口头禅</label>
+                <input
+                  value={voiceCatch}
+                  onChange={(e) => setVoiceCatch(e.target.value)}
+                  placeholder="嗯、说、行"
+                  className="w-full rounded-xl bg-[#f5f6f7] px-3 py-2.5 text-[15px] text-gray-900 placeholder:text-gray-300 focus:outline-none"
+                />
+                <p className="mt-1 text-[12px] text-gray-400">他常挂嘴边的词，用顿号分开，最多 5 个</p>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[13px] font-medium text-gray-700">粗口程度</label>
+                <select
+                  value={voiceDirty}
+                  onChange={(e) => setVoiceDirty(Number(e.target.value))}
+                  className="w-full rounded-xl bg-[#f5f6f7] px-3 py-2.5 text-[15px] text-gray-900 focus:outline-none"
+                >
+                  <option value={0}>0 · 不说脏话</option>
+                  <option value={1}>1 · 偶尔一句</option>
+                  <option value={2}>2 · 情动或生气时说</option>
+                  <option value={3}>3 · 张口就骂</option>
+                </select>
+                <p className="mt-1 text-[12px] text-gray-400">0 不说脏话 ｜ 1 偶尔 ｜ 2 情动时说 ｜ 3 张口就骂</p>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[13px] font-medium text-gray-700">露骨程度</label>
+                <select
+                  value={voiceExplicit}
+                  onChange={(e) => setVoiceExplicit(Number(e.target.value))}
+                  className="w-full rounded-xl bg-[#f5f6f7] px-3 py-2.5 text-[15px] text-gray-900 focus:outline-none"
+                >
+                  <option value={0}>0 · 只写氛围</option>
+                  <option value={1}>1 · 点到为止</option>
+                  <option value={2}>2 · 直呼部位</option>
+                  <option value={3}>3 · 细节全写</option>
+                </select>
+                <p className="mt-1 text-[12px] text-gray-400">0 只写氛围 ｜ 1 点到为止 ｜ 2 直呼部位 ｜ 3 细节全写</p>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[13px] font-medium text-gray-700">主动性</label>
+                <select
+                  value={voiceInit}
+                  onChange={(e) => setVoiceInit(e.target.value as 'low' | 'mid' | 'high')}
+                  className="w-full rounded-xl bg-[#f5f6f7] px-3 py-2.5 text-[15px] text-gray-900 focus:outline-none"
+                >
+                  <option value="low">低 · 等你开口</option>
+                  <option value="mid">中 · 偶尔找话题</option>
+                  <option value="high">高 · 主动追问、吃醋、发难</option>
+                </select>
+                <p className="mt-1 text-[12px] text-gray-400">低：等你开口 ｜ 中：偶尔找话题 ｜ 高：主动追问、吃醋、发难</p>
+              </div>
+            </div>
+          </section>
+
+          {/* 角色设定：外貌 / 性格 / 背景故事（选填） */}
           <section>
             <div className="mb-3 flex items-center justify-between">
               <h2 className="pl-1 text-[17px] font-semibold text-gray-900">
@@ -325,14 +448,43 @@ const CharacterEditPage = () => {
                 />
               </div>
             </div>
-            <div className="rounded-[22px] bg-white px-5 py-4">
-              <textarea
-                value={settingText}
-                onChange={(e) => setSettingText(e.target.value)}
-                onInput={handleAutoGrow}
-                placeholder="性格、外貌、身世、说话风格、跟用户的关系……想被用户搜到的关键词也自然写进来"
-                className={`${textareaCls} min-h-[260px]`}
-              />
+
+            <div className="space-y-4 rounded-[22px] bg-white px-5 py-4">
+              <div>
+                <label className="mb-1 block text-[13px] font-medium text-gray-700">【外貌】</label>
+                <textarea
+                  value={sections.appearance}
+                  onChange={(e) => setSections((s) => ({ ...s, appearance: e.target.value }))}
+                  onInput={handleAutoGrow}
+                  placeholder="例：冷白皮，骨相凌厉，金丝细边眼镜，薄唇"
+                  className={`${textareaCls} min-h-[90px]`}
+                />
+                <p className="mt-1 text-[12px] text-gray-400">可以不填。写他的长相、穿着、体态</p>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[13px] font-medium text-gray-700">【性格】</label>
+                <textarea
+                  value={sections.personality}
+                  onChange={(e) => setSections((s) => ({ ...s, personality: e.target.value }))}
+                  onInput={handleAutoGrow}
+                  placeholder="例：外表克制冷傲，内里偏执、控制欲强，喜欢看猎物求饶"
+                  className={`${textareaCls} min-h-[90px]`}
+                />
+                <p className="mt-1 text-[12px] text-gray-400">可以不填。写他的脾气、习惯、对用户的态度</p>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[13px] font-medium text-gray-700">【背景故事】</label>
+                <textarea
+                  value={sections.background}
+                  onChange={(e) => setSections((s) => ({ ...s, background: e.target.value }))}
+                  onInput={handleAutoGrow}
+                  placeholder="例：秦家这一代最年轻的掌权人，把你养在身边，看着你长大"
+                  className={`${textareaCls} min-h-[90px]`}
+                />
+                <p className="mt-1 text-[12px] text-gray-400">可以不填。写他的身世、和你的关系、发生过什么</p>
+              </div>
             </div>
           </section>
 
