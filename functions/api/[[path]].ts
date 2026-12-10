@@ -2961,15 +2961,23 @@ async function handleChatSync(request: Request, env: any, user: any, characterId
     .all();
   const rows: any[] = existing.results || [];
   const existMap = new Map(rows.map((r: any) => [String(r.id), String(r.content)]));
-  const incomingIds = new Set(incoming.map((m: any) => String(m?.id || '')));
-
-  // 已压缩成前情提要的时间点：早于该时间的旧对话不再被前端同步回写
-  const summaryRow: any = await env.DB.prepare(
-    "SELECT created_at FROM chat_messages WHERE chat_id = ?1 AND role = 'system' AND content LIKE '【前情提要】%' ORDER BY created_at DESC LIMIT 1",
+  // 已压缩进摘要的旧对话不再重复回写。分界不能用摘要自身的 created_at（那是「压缩发生时刻」，
+  // 晚于刚生成的最近几条），否则最近的回复会被误判成“已压缩”而跳过、永久丢失。
+  // 正确口径与 handleChat 一致：用库里现存最早一条非 system 消息的时间当分界。
+  let summarizedBefore = '';
+  const hasSummary: any = await env.DB.prepare(
+    "SELECT 1 AS x FROM chat_messages WHERE chat_id = ?1 AND role = 'system' AND content LIKE '【前情提要】%' LIMIT 1",
   )
     .bind(chatId)
     .first();
-  const summarizedBefore = String(summaryRow?.created_at || '');
+  if (hasSummary) {
+    const boundaryRow: any = await env.DB.prepare(
+      "SELECT MIN(created_at) AS oldest FROM chat_messages WHERE chat_id = ?1 AND role != 'system'",
+    )
+      .bind(chatId)
+      .first();
+    summarizedBefore = String(boundaryRow?.oldest || '');
+  }
 
   const stmts: any[] = [];
   // 导出过的会话：早于导出时间的旧消息不再回传，避免删掉的内容又被同步回来
@@ -2980,13 +2988,9 @@ async function handleChatSync(request: Request, env: any, user: any, characterId
     .first()
     .catch(() => null);
   const exportedBefore = String(exportRow?.exported_at || '');
-  for (const r of rows) {
-    // 系统摘要消息不随前端同步删除，否则前情提要会丢失
-    if (r.role === 'system') continue;
-    if (!incomingIds.has(String(r.id))) {
-      stmts.push(env.DB.prepare('DELETE FROM chat_messages WHERE id = ?1').bind(r.id));
-    }
-  }
+  // 同步只做「新增 + 内容更新」，不做「按缺省删除」：
+  // 客户端快照可能因防抖/回放/多端并发而短暂不完整，覆盖式删除会把服务端已有消息误删。
+  // 需要清空/回溯时走 /forget、/export、DELETE 这些显式接口。
   for (const m of incoming) {
     const id = String(m?.id || '');
     const rawContent = String(m?.content || '');
