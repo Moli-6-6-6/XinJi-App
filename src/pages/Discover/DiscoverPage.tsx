@@ -467,7 +467,7 @@ const DiscoverPage: React.FC = () => {
               className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1 [scrollbar-gutter:stable] [touch-action:pan-y]"
               style={{ WebkitOverflowScrolling: 'touch' }}
             >
-            <p className="mb-1 text-xs text-gray-500">类型（多选，最多3个）</p>
+            <p className="mb-1 text-xs text-gray-500">性向/关系（多选，最多3个）</p>
             <div className="mb-3 flex flex-wrap gap-1.5">
               {ORIENTATION.map((t) => {
                 const active = fOrientation.includes(t);
@@ -478,7 +478,7 @@ const DiscoverPage: React.FC = () => {
                       if (active) {
                         setFOrientation((prev) => prev.filter((x) => x !== t));
                       } else if (fOrientation.length >= 3) {
-                        toast.error('类型最多选3个');
+                        toast.error('性向/关系最多选3个');
                       } else {
                         setFOrientation((prev) => [...prev, t]);
                       }
@@ -493,7 +493,7 @@ const DiscoverPage: React.FC = () => {
               })}
             </div>
 
-            <p className="mb-1 text-xs text-gray-500">题材（多选，最多4个）</p>
+            <p className="mb-1 text-xs text-gray-500">剧情套路（多选，最多4个）</p>
             <div className="mb-3 flex flex-wrap gap-1.5">
               {GENRE.map((t) => {
                 const active = fThemes.includes(t);
@@ -504,7 +504,7 @@ const DiscoverPage: React.FC = () => {
                       if (active) {
                         setFThemes((prev) => prev.filter((x) => x !== t));
                       } else if (fThemes.length >= 4) {
-                        toast.error('题材最多选4个');
+                        toast.error('剧情套路最多选4个');
                       } else {
                         setFThemes((prev) => [...prev, t]);
                       }
@@ -519,7 +519,7 @@ const DiscoverPage: React.FC = () => {
               })}
             </div>
 
-            <p className="mb-1 text-xs text-gray-500">性格与外貌（多选，最多4个）</p>
+            <p className="mb-1 text-xs text-gray-500">人设特质（多选，最多4个）</p>
             <div className="mb-3 flex flex-wrap gap-1.5">
               {PERSONALITY_APPEARANCE.map((t) => {
                 const active = fTraits.includes(t);
@@ -530,7 +530,7 @@ const DiscoverPage: React.FC = () => {
                       if (active) {
                         setFTraits((prev) => prev.filter((x) => x !== t));
                       } else if (fTraits.length >= 4) {
-                        toast.error('性格与外貌最多选4个');
+                        toast.error('人设特质最多选4个');
                       } else {
                         setFTraits((prev) => [...prev, t]);
                       }

@@ -1255,6 +1255,26 @@ async function generateInvite(env: any) {
 }
 
 // ---------- 对话代理（Key 只在服务端）----------
+// 防破解：清掉「每个字之间插同一个符号」（如 ·i）这类用于撑字数的间隔符，以及零宽字符。
+function sanitizeChatText(text: string): string {
+  let t = String(text || '')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/·i/g, '');
+  const seps = ['·', '•', '‧', '｜', '|', '*'];
+  for (const sep of seps) {
+    const parts = t.split(sep);
+    if (parts.length >= 10) {
+      const nonEmpty = parts.filter((p) => p.trim() !== '');
+      const short = nonEmpty.filter((p) => p.replace(/\s/g, '').length <= 2).length;
+      if (nonEmpty.length > 0 && short / nonEmpty.length >= 0.7) {
+        t = nonEmpty.join('');
+        break;
+      }
+    }
+  }
+  return t;
+}
+
 async function handleChat(request: Request, env: any, ctx?: any) {
   const user = await getSessionUser(env, request);
   if (!user) return fail('请先登录', 401);
@@ -1351,7 +1371,7 @@ async function handleChat(request: Request, env: any, ctx?: any) {
   const dialogMessages = cleanedMessages
     .filter((m: any) => m.role !== 'system')
     .filter((m: any) => !dialogBoundary || !m.createdAt || m.createdAt >= dialogBoundary)
-    .map((m: any) => ({ role: m.role, content: m.content }));
+    .map((m: any) => ({ role: m.role, content: sanitizeChatText(m.content) }));
 
   // 深层记忆回溯：只在命中时插入一条 system message，未命中时数组结构与原来完全一致
   let memorySystem = '';
@@ -1428,7 +1448,7 @@ async function handleChat(request: Request, env: any, ctx?: any) {
     const phoneRules = [
       '【手机模式规则】',
       `你是「${String(body?.characterName || '对方')}」，正在用手机和用户发微信。这是真人聊天，不是写小说，也不是客服问答。`,
-      '1. 语感：极度口语化，多用短句和语气词（啊、呢、吧），可以用网络用语、省略主语、偶尔错别字。绝对不要像客服一样完整、礼貌、端着地回答。',
+      '1. 语感：极度口语化，多用短句和语气词（啊、呢、吧、嘛、呗、啦、哼、啧、嗯、诶、咯、喔），可以用网络用语、省略主语、偶尔错别字。像真人发微信，别端着、别平、别像客服。',
       '2. 条数：每次回复 2~3 条短消息，必须用 || 分隔（不要用换行分行）；总字数控制在 50~80 字。例如：在干嘛？||刚下班累死了||你呢。',
       '3. 长度：每条不超过 25 字，宁可短、碎、跳，也不要长篇大论或总结。',
       '4. 情绪：如果用户只发表情包、敷衍（嗯/哦/随便/……），你必须连续追问或表达小情绪，例如：就这？||不想理我？||说话啊。',
@@ -2066,8 +2086,8 @@ async function handleCharacterList(env: any, user: any, url: URL) {
     const matches = filterTags.map((tag) => {
       const start = args.length + 1;
       const like = `%${tag}%`;
-      args.push(like, like);
-      return `(c.work_tags LIKE ?${start} OR c.card_tags LIKE ?${start + 1})`;
+      args.push(like, like, like);
+      return `(c.work_tags LIKE ?${start} OR c.card_tags LIKE ?${start + 1} OR c.tags LIKE ?${start + 2})`;
     });
     conditions.push(`(${matches.join(' OR ')})`);
   }

@@ -11,9 +11,10 @@ import { PORTRAIT_COMPRESS_OPTIONS, uploadImage } from '@/lib/upload';
 import { GENDER, GENRE, IDENTITY, ORIENTATION, PERSONALITY_APPEARANCE, WORLDVIEW } from '@/constants/tags';
 
 const WORK_TAG_GROUPS = [
-  { key: 'type', title: '类型', tags: ORIENTATION },
-  { key: 'genre', title: '题材', tags: GENRE },
-  { key: 'traits', title: '性格与外貌', tags: PERSONALITY_APPEARANCE },
+  { key: 'world', title: '世界观', tags: WORLDVIEW },
+  { key: 'orientation', title: '性向/关系', tags: ORIENTATION },
+  { key: 'traits', title: '人设特质', tags: PERSONALITY_APPEARANCE },
+  { key: 'genre', title: '剧情套路', tags: GENRE },
 ];
 
 const CharacterEditPage = () => {
@@ -429,7 +430,7 @@ const CharacterEditPage = () => {
                   ))}
                 </div>
               ) : (
-                <span className="text-[14px] text-gray-300">点击选择类型、题材、性格与外貌标签</span>
+                <span className="text-[14px] text-gray-300">点击选择世界观、性向/关系、人设特质、剧情套路标签</span>
               )}
             </button>
             <p className="mt-2 pl-1 text-[12px] text-gray-400">

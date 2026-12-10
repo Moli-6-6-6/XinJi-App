@@ -21,8 +21,10 @@ import {
   X,
   Copy,
   MoreHorizontal,
+  Languages,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { useTranslation } from 'react-i18next';
 import { useAuth } from '@client/src/contexts/AuthContext';
 import { cn } from '@client/src/lib/utils';
 import { characterApi } from '@client/src/api/index';
@@ -266,17 +268,23 @@ interface MenuSectionProps {
   isAdmin: boolean;
   balance: number;
   themeLabel: string;
+  languageLabel: string;
   onNav: (path: string) => void;
   onOpenTheme: () => void;
+  onOpenLanguage: () => void;
 }
 
 const MenuSection: React.FC<MenuSectionProps> = ({
   isAdmin,
   balance,
   themeLabel,
+  languageLabel,
   onNav,
   onOpenTheme,
-}) => (
+  onOpenLanguage,
+}) => {
+  const { t } = useTranslation();
+  return (
   <section className="mx-3 overflow-hidden rounded-2xl bg-white dark:bg-gray-800">
     <MenuRow
       icon={<CalendarCheck className="h-4 w-4" />}
@@ -315,6 +323,13 @@ const MenuSection: React.FC<MenuSectionProps> = ({
       label="消息通知"
       onClick={() => onNav('/announcements')}
     />
+    <div className="h-px bg-gray-50 dark:bg-white/5" />
+    <MenuRow
+      icon={<Languages className="h-4 w-4" />}
+      label={t('language_switch')}
+      onClick={onOpenLanguage}
+      rightText={languageLabel}
+    />
     {isAdmin && (
       <>
         <div className="h-px bg-gray-50 dark:bg-white/5" />
@@ -327,7 +342,8 @@ const MenuSection: React.FC<MenuSectionProps> = ({
       </>
     )}
   </section>
-);
+  );
+};
 
 // ---------- 退出登录 ----------
 const LogoutButton: React.FC<{ onLogout: () => void }> = ({ onLogout }) => (
@@ -659,8 +675,10 @@ const ProfilePage: React.FC = () => {
           isAdmin={isAdmin}
           balance={user?.coins ?? MOCK_USER.coins}
           themeLabel={theme === 'light' ? '纯白' : '纯黑'}
+          languageLabel="简体中文"
           onNav={navigate}
           onOpenTheme={() => setThemeModalOpen(true)}
+          onOpenLanguage={() => toast.info('多语言功能正在开发中，敬请期待～')}
         />
       </div>
 

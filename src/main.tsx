@@ -4,6 +4,7 @@ import { BrowserRouter } from 'react-router-dom';
 import { AuthProvider } from './contexts/AuthContext';
 import App from './App';
 import AppToaster from './components/AppToaster';
+import './i18n';
 import './index.css';
 
 // 启动时根据本地存储恢复主题
