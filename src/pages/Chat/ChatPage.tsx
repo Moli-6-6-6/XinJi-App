@@ -1893,23 +1893,33 @@ const ChatPage: React.FC = () => {
                 )}
               </div>
 
-              {workTagList.length > 0 && (
-                <div className="mb-2 flex flex-wrap gap-1.5">
-                  {workTagList.map((tag) => (
-                    <span
-                      key={tag}
-                      className="rounded-full border px-2.5 py-0.5 text-xs"
-                      style={{
-                        background: 'transparent',
-                        color: GOLD,
-                        borderColor: 'rgba(255, 215, 100, 0.65)',
-                      }}
-                    >
-                      #{tag}
-                    </span>
-                  ))}
+              {/* 作品标签：只在展开时显示；收起时高度平滑过渡到 0，避免占用屏幕空间 */}
+              <div
+                className={`grid transition-all duration-300 ease-out ${
+                  showIntro ? 'mb-2 grid-rows-[1fr] opacity-100' : 'mb-0 grid-rows-[0fr] opacity-0'
+                }`}
+                aria-hidden={!showIntro}
+              >
+                <div className="overflow-hidden">
+                  {workTagList.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {workTagList.map((tag) => (
+                        <span
+                          key={tag}
+                          className="rounded-full border px-2.5 py-0.5 text-xs"
+                          style={{
+                            background: 'transparent',
+                            color: GOLD,
+                            borderColor: 'rgba(255, 215, 100, 0.65)',
+                          }}
+                        >
+                          #{tag}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
-              )}
+              </div>
 
               {!showIntro ? (
                 <p className="text-white text-xs truncate">
