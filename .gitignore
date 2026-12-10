@@ -50,3 +50,10 @@ yarn-error.log*
 # node ±‡“Îª∫¥Ê
 .tmp/
 .tmpbuild/
+
+# Environment / local secret files
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*

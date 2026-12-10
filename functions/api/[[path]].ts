@@ -1797,6 +1797,9 @@ async function maybeCompressChatMemory(env: any, userId: string, characterId: st
 }
 
 // ---------- 模型配置（管理员）----------
+// ⚠️ 安全提醒：model_providers.api_key 目前以明文存于 D1（仅管理员可读写）。
+// 日后如果开放多管理员权限，必须改为服务端加密存储（如 AES-GCM + env 中的主密钥），
+// 禁止任何接口向前端回传明文 Key。
 async function handleModelProviders(env: any) {
   const { results } = await env.DB.prepare(
     'SELECT id, name, mode, base_url, api_key, model, is_active, created_at, updated_at FROM model_providers ORDER BY mode, created_at DESC',

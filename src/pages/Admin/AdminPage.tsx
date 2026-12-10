@@ -66,7 +66,7 @@ import { Textarea } from '@client/src/components/ui/textarea';
 import { MarqueeBannerView } from '@client/src/components/MarqueeBanner';
 import { clearBannerCache } from '@client/src/lib/banner';
 import { Image } from '@client/src/components/ui/image';
-import { loadApiConfigs } from '@client/src/utils/api-config';
+import { loadApiConfigs, clearLegacyApiConfigs } from '@client/src/utils/api-config';
 import type { ApiConfig, ApiMode } from '@client/src/utils/api-config';
 
 type ViewKey =
@@ -317,7 +317,12 @@ const AdminPage: React.FC = () => {
           await modelProviderApi.importLegacy(
             legacy.map((c) => ({ name: c.name, mode: c.mode, baseUrl: c.baseUrl, apiKey: c.apiKey, model: c.model })),
           );
+          // 迁移成功后立刻清掉本地明文 Key
+          clearLegacyApiConfigs();
         }
+      } else {
+        // 服务端已有配置，本地残留属于历史数据，直接清理，避免明文 Key 长期留在浏览器
+        clearLegacyApiConfigs();
       }
       const list2 = await modelProviderApi.list();
       const cfgList: ApiConfig[] = list2.map((it) => ({

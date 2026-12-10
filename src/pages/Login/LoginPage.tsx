@@ -8,29 +8,36 @@ import EmailSuffixSelect from '@client/src/components/EmailSuffixSelect';
 
 const REMEMBER_KEY = 'xj_remember_account';
 
-interface Remembered {
-  nickname: string;
-  password: string;
-}
-
-function readRemembered(): Remembered | null {
+/**
+ * 只记住昵称/邮箱，绝不保存密码。
+ * 旧版本曾把 { nickname, password } 用 base64 存进来，读取时顺手迁移成纯昵称，把密码从本地抹掉。
+ */
+function readRemembered(): string | null {
   try {
     const raw = localStorage.getItem(REMEMBER_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(atob(raw));
-    if (parsed && typeof parsed.nickname === 'string') {
-      return { nickname: parsed.nickname, password: String(parsed.password || '') };
+    try {
+      const parsed: any = JSON.parse(atob(raw));
+      if (parsed && typeof parsed.nickname === 'string') {
+        const name = parsed.nickname.trim();
+        if (name) localStorage.setItem(REMEMBER_KEY, name);
+        else localStorage.removeItem(REMEMBER_KEY);
+        return name || null;
+      }
+    } catch {
+      // 不是旧格式（纯昵称不是合法的 base64 JSON），按普通字符串处理
     }
+    return raw.trim() || null;
   } catch {
     /* ignore */
   }
   return null;
 }
 
-function writeRemembered(value: Remembered | null): void {
+function writeRemembered(nickname: string | null): void {
   try {
-    if (value) {
-      localStorage.setItem(REMEMBER_KEY, btoa(JSON.stringify(value)));
+    if (nickname) {
+      localStorage.setItem(REMEMBER_KEY, nickname);
     } else {
       localStorage.removeItem(REMEMBER_KEY);
     }
@@ -78,12 +85,11 @@ export default function LoginPage() {
 
   // 忘记密码：邮箱验证码重置（见下方弹窗）
 
-  // 勾选过「记住账号」就直接把昵称和密码填上
+  // 勾选过「记住账号」只回填昵称/邮箱，密码框必须由用户重新输入
   useEffect(() => {
     const saved = readRemembered();
     if (saved) {
-      setNickname(saved.nickname);
-      setPassword(saved.password);
+      setNickname(saved);
       setRemember(true);
     }
   }, []);
@@ -99,11 +105,7 @@ export default function LoginPage() {
     setSubmitting(true);
     try {
       await loginWithPassword(name, password);
-      if (remember) {
-        writeRemembered({ nickname: name, password });
-      } else {
-        writeRemembered(null);
-      }
+      writeRemembered(remember ? name : null);
       toast.success('登录成功');
       navigate(safeRedirect(searchParams.get('redirect')), { replace: true });
     } catch (err) {

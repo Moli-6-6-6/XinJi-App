@@ -55,12 +55,15 @@ export function loadApiConfigsByMode(mode: ApiMode): ApiConfig[] {
   return readAll().filter((c) => c.mode === mode);
 }
 
-export function saveApiConfigs(list: ApiConfig[]): void {
+/**
+ * 清理历史版本遗留在 localStorage 里的 API 配置（含明文 apiKey）。
+ * 这些配置已迁移到服务端 model_providers 表，本地不应再保留任何密钥。
+ */
+export function clearLegacyApiConfigs(): void {
   try {
-    localStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify(list.map((c) => ({ ...c, mode: normalizeMode(c.mode) }))),
-    );
+    localStorage.removeItem(STORAGE_KEY);
+    localStorage.removeItem(LEGACY_CURRENT_KEY);
+    (Object.keys(MODE_KEY) as ApiMode[]).forEach((m) => localStorage.removeItem(MODE_KEY[m]));
   } catch {
     // ignore
   }
