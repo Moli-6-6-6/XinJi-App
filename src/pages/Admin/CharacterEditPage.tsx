@@ -17,6 +17,21 @@ const WORK_TAG_GROUPS = [
   { key: 'genre', title: '剧情套路', tags: GENRE },
 ];
 
+const VOICE_TONE_GROUPS = [
+  {
+    label: '日常/反差类',
+    tones: ['克制', '温和', '傲娇', '毒舌', '腹黑', '戏谑', '慵懒', '漫不经心', '炸毛'],
+  },
+  {
+    label: '压迫/霸总类',
+    tones: ['强势', '冷嘲', '禁欲', '命令式', '疏离', '爹系', '偏执'],
+  },
+  {
+    label: '极致情感类',
+    tones: ['宠溺', '蛊惑', '黏人', '哄劝', '危险', '疯批', '病娇'],
+  },
+];
+
 const CharacterEditPage = () => {
   const params = useParams<{ id: string }>();
   const [searchParams] = useSearchParams();
@@ -481,11 +496,15 @@ const CharacterEditPage = () => {
                   onChange={(e) => setVoiceTone(e.target.value)}
                   className="w-full rounded-xl bg-[#f5f6f7] px-3 py-2.5 text-[15px] text-gray-900 focus:outline-none"
                 >
-                  {['克制', '冷嘲', '炸毛', '温和', '痞', '慵懒', '强势'].map((t) => (
-                    <option key={t} value={t}>{t}</option>
+                  {VOICE_TONE_GROUPS.map((group) => (
+                    <optgroup key={group.label} label={group.label}>
+                      {group.tones.map((tone) => (
+                        <option key={tone} value={tone}>{tone}</option>
+                      ))}
+                    </optgroup>
                   ))}
                 </select>
-                <p className="mt-1 text-[12px] text-gray-400">他说话给人的感觉，比如：克制、冷嘲、炸毛、温和</p>
+                <p className="mt-1 text-[12px] text-gray-400">按分类选择他的核心语气，保存后会在聊天中持续生效</p>
               </div>
 
               <div>
