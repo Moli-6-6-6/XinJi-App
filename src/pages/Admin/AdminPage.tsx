@@ -39,6 +39,7 @@ import { getDefaultBucketId } from '@client/src/lib/lark-mock';
 import { logger } from '@client/src/lib/lark-mock';
 import { showConfirm } from '@client/src/lib/lark-mock';
 import { useAuth } from '@client/src/contexts/AuthContext';
+import { useNotifications } from '@client/src/contexts/NotificationContext';
 import { characterApi, adminApi, modelProviderApi, extractErrorMessage } from '@client/src/api/index';
 import { useRechargeStore } from '@client/src/hooks/use-recharge';
 import { useAdminUnread } from '@client/src/hooks/use-admin-unread';
@@ -162,6 +163,11 @@ const AdminPage: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const { user, refreshUser } = useAuth();
+  const {
+    unreadCount: notificationUnread,
+    adminPendingCounts,
+    fetchAdminPendingCounts,
+  } = useNotifications();
   const [currentView, setCurrentView] = useState<ViewKey>('home');
 
   // 根据路由路径自动切换视图
@@ -170,6 +176,8 @@ const AdminPage: React.FC = () => {
       setCurrentView('characters');
     } else if (location.pathname === '/admin/recharge') {
       setCurrentView('recharge');
+    } else if (location.pathname === '/admin/feedback') {
+      setCurrentView('feedback');
     } else if (location.pathname === '/admin') {
       setCurrentView('home');
     }
@@ -228,37 +236,11 @@ const AdminPage: React.FC = () => {
   const { orders, confirmOrder, rejectOrder } = useRechargeStore();
   const [rechargeTab, setRechargeTab] = useState<'pending' | 'confirmed' | 'rejected'>('pending');
   const [actingId, setActingId] = useState<string | null>(null);
-  const { data: unread, increment: incUnread, clear: clearUnread, triggerVibrate } = useAdminUnread();
+  const { data: unread, clear: clearUnread, triggerVibrate } = useAdminUnread();
 
   // ---- Feedback view ----
   const [feedbackTab, setFeedbackTab] = useState<'all' | 'pending' | 'replied' | 'closed'>('all');
-  const [feedbacks, setFeedbacks] = useState<Feedback[]>([
-    {
-      id: 'feedback_mock_1',
-      userId: 'user_mock_1',
-      userNickname: '星空旅人',
-      userAccount: '8840123',
-      feedbackType: 'bug',
-      content: '夜间模式下部分文字显示不够清晰，希望优化。',
-      contact: 'user@example.com',
-      status: 'pending',
-      createdAt: '2026-11-19T09:30:00.000Z',
-    },
-    {
-      id: 'feedback_mock_2',
-      userId: 'user_mock_2',
-      userNickname: '风之低语',
-      userAccount: '1024568',
-      feedbackType: 'feature',
-      content: '希望增加聊天记录导出功能。',
-      contact: '',
-      status: 'replied',
-      reply: '感谢建议，已纳入产品规划。',
-      repliedBy: '官方客服',
-      repliedAt: '2026-11-19T10:00:00.000Z',
-      createdAt: '2026-11-19T08:45:00.000Z',
-    },
-  ]);
+  const [feedbacks, setFeedbacks] = useState<Feedback[]>([]);
   const [feedbacksLoading, setFeedbacksLoading] = useState(false);
   const [expandedFeedbackId, setExpandedFeedbackId] = useState<string | null>(null);
   const [replyText, setReplyText] = useState('');
@@ -424,12 +406,13 @@ const AdminPage: React.FC = () => {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.message || '加载失败');
       setAdminOrders(Array.isArray(data.items) ? data.items : []);
+      await fetchAdminPendingCounts();
     } catch {
       toast.error('订单加载失败');
     } finally {
       setOrdersLoading(false);
     }
-  }, [orderTab, orderKeyword]);
+  }, [orderTab, orderKeyword, fetchAdminPendingCounts]);
 
   useEffect(() => {
     if (currentView !== 'recharge') return;
@@ -598,12 +581,13 @@ const AdminPage: React.FC = () => {
         status,
       });
       setFeedbacks(res.items);
+      await fetchAdminPendingCounts();
     } catch (err) {
       toast.error(extractErrorMessage(err));
     } finally {
       setFeedbacksLoading(false);
     }
-  }, [feedbackTab]);
+  }, [feedbackTab, fetchAdminPendingCounts]);
 
   const loadAnnouncements = useCallback(async () => {
     setAnnouncementsLoading(true);
@@ -977,12 +961,12 @@ const AdminPage: React.FC = () => {
     { key: 'users', icon: <Users className="w-5 h-5" />, title: '用户管理', desc: '查看与管理用户', unreadKey: 'users' },
     { key: 'characters', icon: <Sparkles className="w-5 h-5" />, title: '角色管理', desc: '上下架与编辑角色', unreadKey: 'characters' },
     { key: 'boost', icon: <Activity className="w-5 h-5" />, title: '展示数据', desc: '虚拟浏览 / 点赞 / 粉丝' },
-    { key: 'feedback', icon: <MessageSquare className="w-5 h-5" />, title: '反馈处理', desc: '处理用户反馈', unreadKey: 'feedback' },
-    { key: 'announcement', icon: <Megaphone className="w-5 h-5" />, title: '官方通知', desc: '发布置顶 / 通知 / 活动' },
+    { key: 'feedback', icon: <MessageSquare className="w-5 h-5" />, title: '反馈处理', desc: '处理用户反馈', badge: adminPendingCounts.feedbacks },
+    { key: 'announcement', icon: <Megaphone className="w-5 h-5" />, title: '官方通知', desc: '发布置顶 / 通知 / 活动', badge: notificationUnread },
     { key: 'banner', icon: <ScrollText className="w-5 h-5" />, title: '横幅弹幕', desc: '首页 / 社区滚动条' },
     { key: 'api', icon: <Settings className="w-5 h-5" />, title: 'API 设置', desc: '配置模型与接口' },
     { key: 'qr', icon: <QrCode className="w-5 h-5" />, title: '收款码设置', desc: '微信/支付宝收款码' },
-    { key: 'recharge', icon: <Wallet className="w-5 h-5" />, title: '充值审核', desc: '审核充值订单', unreadKey: 'recharge' },
+    { key: 'recharge', icon: <Wallet className="w-5 h-5" />, title: '充值审核', desc: '审核充值订单', badge: adminPendingCounts.orders },
     { key: 'invite', icon: <Ticket className="w-5 h-5" />, title: '专属邀请', desc: '生成与管理邀请码' },
   ];
 

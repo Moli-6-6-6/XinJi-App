@@ -2,35 +2,29 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, MessageSquarePlus, Send, ChevronDown } from 'lucide-react';
 import { cn } from '@client/src/lib/utils';
+import { feedbackApi } from '@client/src/api';
+import { useNotifications } from '@client/src/contexts/NotificationContext';
+import {
+  FEEDBACK_STATUS_LABELS,
+  type Feedback,
+  type FeedbackType,
+} from '@shared/api.interface';
 
-interface FeedbackHistoryItem {
-  id: string;
-  content: string;
-  status: string;
-  date: string;
-}
-
-const FEEDBACK_TYPES = ['体验建议', '功能异常', '内容举报', '其他'];
-
-// ---------- 写死的初始假数据 ----------
-const MOCK_HISTORY: FeedbackHistoryItem[] = [
-  { id: '1', content: '希望增加夜间模式', status: '已处理', date: '2026-11-17' },
-  { id: '2', content: '角色回复速度偶尔比较慢', status: '处理中', date: '2026-11-12' },
+const FEEDBACK_TYPES: Array<{ value: FeedbackType; label: string }> = [
+  { value: 'suggestion', label: '体验建议' },
+  { value: 'bug', label: '功能异常' },
+  { value: 'other', label: '内容举报' },
+  { value: 'other', label: '其他' },
 ];
-
-function todayString(): string {
-  const d = new Date();
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const dd = String(d.getDate()).padStart(2, '0');
-  return `${d.getFullYear()}-${mm}-${dd}`;
-}
 
 const FeedbackPage: React.FC = () => {
   const navigate = useNavigate();
-  const [type, setType] = useState(FEEDBACK_TYPES[0]);
+  const { fetchNotifications } = useNotifications();
+  const [type, setType] = useState(FEEDBACK_TYPES[0].label);
   const [content, setContent] = useState('');
   const [contact, setContact] = useState('');
-  const [history, setHistory] = useState<FeedbackHistoryItem[]>(MOCK_HISTORY);
+  const [history, setHistory] = useState<Feedback[]>([]);
+  const [submitting, setSubmitting] = useState(false);
 
   // 自定义 Toast
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -43,28 +37,39 @@ const FeedbackPage: React.FC = () => {
   };
 
   useEffect(() => {
+    let cancelled = false;
+    void feedbackApi.myList().then((data) => {
+      if (!cancelled) setHistory(data.items);
+    }).catch(() => {});
     return () => {
+      cancelled = true;
       if (toastTimer.current) window.clearTimeout(toastTimer.current);
     };
   }, []);
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     if (!content.trim()) {
       showToast('请填写反馈内容');
       return;
     }
-
-    const newItem: FeedbackHistoryItem = {
-      id: String(Date.now()),
-      content: content.trim(),
-      status: '待处理',
-      date: todayString(),
-    };
-
-    setHistory((prev) => [newItem, ...prev]);
-    setContent('');
-    setContact('');
-    showToast('反馈提交成功');
+    if (submitting) return;
+    setSubmitting(true);
+    try {
+      const res = await feedbackApi.submit({
+        content: content.trim(),
+        contact: contact.trim(),
+        feedbackType: FEEDBACK_TYPES.find((item) => item.label === type)?.value || 'other',
+      });
+      setHistory((prev) => [res.feedback, ...prev]);
+      setContent('');
+      setContact('');
+      showToast('反馈提交成功');
+      void fetchNotifications().catch(() => {});
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '反馈提交失败');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -111,8 +116,8 @@ const FeedbackPage: React.FC = () => {
                 className="w-full appearance-none rounded-xl border border-gray-100 dark:border-gray-700 bg-gray-50 dark:bg-gray-700 px-3 py-2.5 text-sm text-gray-800 dark:text-gray-100 focus:outline-none"
               >
                 {FEEDBACK_TYPES.map((t) => (
-                  <option key={t} value={t} className="dark:bg-gray-700 dark:text-gray-100">
-                    {t}
+                  <option key={t.label} value={t.label} className="dark:bg-gray-700 dark:text-gray-100">
+                    {t.label}
                   </option>
                 ))}
               </select>
@@ -145,11 +150,12 @@ const FeedbackPage: React.FC = () => {
 
           {/* 提交按钮 */}
           <button
-            onClick={handleSubmit}
-            className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl bg-gray-900 dark:bg-gray-700 py-3 text-sm font-semibold text-white transition active:scale-[0.99]"
+            onClick={() => void handleSubmit()}
+            disabled={submitting}
+            className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl bg-gray-900 dark:bg-gray-700 py-3 text-sm font-semibold text-white transition active:scale-[0.99] disabled:opacity-50"
           >
             <Send className="h-4 w-4" />
-            提交反馈
+            {submitting ? '提交中…' : '提交反馈'}
           </button>
         </div>
       </section>
@@ -167,12 +173,14 @@ const FeedbackPage: React.FC = () => {
                   <span
                     className={cn(
                       'text-[11px] font-medium',
-                      item.status === '已处理' ? 'text-green-500' : 'text-amber-500',
+                      item.status !== 'pending' ? 'text-green-500' : 'text-amber-500',
                     )}
                   >
-                    {item.status}
+                    {FEEDBACK_STATUS_LABELS[item.status]}
                   </span>
-                  <span className="text-[11px] text-gray-400 dark:text-gray-500">{item.date}</span>
+                  <span className="text-[11px] text-gray-400 dark:text-gray-500">
+                    {new Date(item.createdAt).toLocaleDateString('zh-CN')}
+                  </span>
                 </div>
               </div>
               {idx < history.length - 1 && <div className="h-2.5" />}

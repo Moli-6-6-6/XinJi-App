@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { ChevronRight, Wallet } from 'lucide-react';
 import { useAuth } from '@client/src/contexts/AuthContext';
+import { useNotifications, type AdminPendingCounts } from '@client/src/contexts/NotificationContext';
 
 const POLL_MS = 20000;
 const BANNER_MS = 5000;
@@ -10,6 +11,7 @@ const BANNER_MS = 5000;
 interface Banner {
   id: number;
   count: number;
+  feedbackCount: number;
 }
 
 function playBeep(): void {
@@ -45,7 +47,7 @@ async function pushNotification(title: string, body: string, tag: string): Promi
       body,
       icon: '/icons/icon-192.png',
       tag,
-      data: { url: '/admin/recharge' },
+      data: { url: '/admin' },
     };
     const reg = await navigator.serviceWorker?.getRegistration();
     if (reg) await reg.showNotification(title, opts);
@@ -80,10 +82,12 @@ function BannerCard({
       </span>
       <span className="min-w-0 flex-1">
         <span className="block truncate text-[13px] font-semibold text-gray-900 dark:text-gray-100">
-          有 {banner.count} 笔新充值待确认
+          {banner.count > 0 && `有 ${banner.count} 笔新充值待确认`}
+          {banner.count > 0 && banner.feedbackCount > 0 && '、'}
+          {banner.feedbackCount > 0 && `${banner.feedbackCount} 条新反馈待处理`}
         </span>
         <span className="mt-0.5 block text-[11px] text-gray-500 dark:text-gray-400">
-          点一下去「充值审核」看看
+          点一下去后台处理
         </span>
       </span>
       <ChevronRight className="h-4 w-4 flex-none text-gray-300 dark:text-gray-500" />
@@ -96,8 +100,9 @@ function BannerCard({
 
 const AdminAlert = () => {
   const { user } = useAuth();
+  const { fetchAdminPendingCounts } = useNotifications();
   const navigate = useNavigate();
-  const lastRef = useRef<number | null>(null);
+  const lastRef = useRef<AdminPendingCounts | null>(null);
   const bannerSeq = useRef(0);
   const [banners, setBanners] = useState<Banner[]>([]);
 
@@ -108,14 +113,14 @@ const AdminAlert = () => {
   const openBanner = useCallback(
     (banner: Banner) => {
       dismissBanner(banner.id);
-      navigate('/admin/recharge');
+      navigate(banner.count === 0 && banner.feedbackCount > 0 ? '/admin/feedback' : '/admin/recharge');
     },
     [dismissBanner, navigate],
   );
 
-  const pushBanner = useCallback((count: number) => {
+  const pushBanner = useCallback((count: number, feedbackCount: number) => {
     bannerSeq.current += 1;
-    setBanners([{ id: bannerSeq.current, count }]);
+    setBanners([{ id: bannerSeq.current, count, feedbackCount }]);
   }, []);
 
   useEffect(() => {
@@ -127,29 +132,25 @@ const AdminAlert = () => {
 
     const check = async () => {
       try {
-        const res = await fetch('/api/admin/notifications', { credentials: 'same-origin' });
-        if (!res.ok) return;
-        const data: any = await res.json();
-        const orders = Number(data.awaitingReview ?? data.pendingOrders ?? 0);
+        const next = await fetchAdminPendingCounts();
+        const previous = lastRef.current;
+        lastRef.current = next;
+        if (!previous) return;
 
-        if (lastRef.current === null) {
-          lastRef.current = orders;
-          return;
+        const orders = Math.max(0, next.orders - previous.orders);
+        const feedbacks = Math.max(0, next.feedbacks - previous.feedbacks);
+        if (orders === 0 && feedbacks === 0) return;
+        try {
+          navigator.vibrate?.([220, 120, 220]);
+        } catch {
+          /* ignore */
         }
-
-        if (orders > lastRef.current) {
-          const diff = orders - lastRef.current;
-          try {
-            navigator.vibrate?.([220, 120, 220]);
-          } catch {
-            /* ignore */
-          }
-          playBeep();
-          pushBanner(diff);
-          await pushNotification('心迹共鸣 · 新充值', `有 ${diff} 笔新充值待确认`, 'xj-order');
-        }
-
-        lastRef.current = orders;
+        playBeep();
+        pushBanner(orders, feedbacks);
+        const parts: string[] = [];
+        if (orders > 0) parts.push(`${orders} 笔新充值待确认`);
+        if (feedbacks > 0) parts.push(`${feedbacks} 条新反馈待处理`);
+        await pushNotification('心迹共鸣 · 待处理事项', parts.join('、'), 'xj-admin-pending');
       } catch {
         /* ignore */
       }
@@ -165,7 +166,7 @@ const AdminAlert = () => {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [user, pushBanner]);
+  }, [user, pushBanner, fetchAdminPendingCounts]);
 
   if (typeof document === 'undefined') return null;
 

@@ -585,6 +585,35 @@ const HOLIDAY_GIFT_AMOUNT = 100;
 const HOLIDAY_GIFT_EXPIRE_MS = 24 * 3600 * 1000;
 const HOLIDAY_DAILY_MAX = 1;
 const HOLIDAY_TRIGGER = '[SYSTEM_TRIGGER: HOLIDAY]';
+// 后端独立维护节假日：阳历使用 MM-DD，农历节日使用 2026/2027 年对应的完整阳历日期
+const HOLIDAY_DICT: Record<string, string> = {
+  '01-01': '元旦',
+  '02-14': '情人节',
+  '03-08': '妇女节',
+  '04-01': '愚人节',
+  '05-01': '劳动节',
+  '05-20': '520',
+  '06-01': '儿童节',
+  '09-10': '教师节',
+  '10-01': '国庆节',
+  '12-24': '平安夜',
+  '12-25': '圣诞节',
+  '2026-02-17': '春节',
+  '2026-06-19': '端午节',
+  '2026-08-19': '七夕节',
+  '2026-09-25': '中秋节',
+  '2027-02-06': '春节',
+  '2027-06-09': '端午节',
+  '2027-08-08': '七夕节',
+  '2027-09-15': '中秋节',
+};
+
+/** 按北京时间判断今天是否命中节假日字典，不信任前端日期 */
+function isHolidayTodayBeijing(): boolean {
+  const today = dayKey();
+  return Boolean(HOLIDAY_DICT[today] || HOLIDAY_DICT[today.slice(5)]);
+}
+
 // 节日祝福指令：仅后端在命中节日触发时注入，不写进前端 SYSTEM_PROMPT
 const HOLIDAY_BLESSING_RULE = [
   '【节日专属任务】',
@@ -597,7 +626,7 @@ const HOLIDAY_BLESSING_RULE = [
 async function countTodayTransfers(env: any, userId: string): Promise<number> {
   try {
     const row: any = await env.DB.prepare(
-      'SELECT COUNT(*) AS n FROM coin_gifts WHERE user_id = ?1 AND day = ?2',
+      "SELECT COUNT(*) AS n FROM coin_gifts WHERE user_id = ?1 AND day = ?2 AND trigger != 'holiday'",
     )
       .bind(userId, dayKey())
       .first();
@@ -768,10 +797,10 @@ async function handleGiftClaim(request: Request, env: any, user: any) {
   return json({ success: true, amount, coins: balance + amount, characterName: gift.character_name || '' });
 }
 
-/** 查询当前用户聊天次数（role='user'）最多的角色，用于节日专属转账触发 */
-async function handleFavoriteCharacter(env: any, user: any) {
+/** 查询用户聊天次数（role='user'）最多的角色，供接口与节日触发安全校验共用 */
+async function findFavoriteCharacterId(env: any, userId: string): Promise<string> {
   try {
-    const prefix = `${user.id}__`;
+    const prefix = `${userId}__`;
     const row: any = await env.DB.prepare(
       `SELECT REPLACE(REPLACE(chat_id, ?1, ''), ':phone', '') AS character_id, COUNT(*) AS n
        FROM chat_messages
@@ -782,12 +811,16 @@ async function handleFavoriteCharacter(env: any, user: any) {
     )
       .bind(prefix)
       .first();
-    const characterId = row?.character_id ? String(row.character_id) : '';
-    return json({ characterId: characterId || null });
+    return row?.character_id ? String(row.character_id) : '';
   } catch (e) {
     console.warn('[favorite-character]', e);
-    return json({ characterId: null });
+    return '';
   }
+}
+
+async function handleFavoriteCharacter(env: any, user: any) {
+  const characterId = await findFavoriteCharacterId(env, user.id);
+  return json({ characterId: characterId || null });
 }
 
 // ---------- 角色声音档案 + 关系阶段 ----------
@@ -1398,10 +1431,15 @@ async function handleChat(request: Request, env: any, ctx?: any) {
 
   const characterId = String(body?.characterId || '').trim();
 
-  // 节日专属转账触发：前端在节假日进入「最爱角色」聊天时，隐式发送一条 [SYSTEM_TRIGGER: HOLIDAY]
-  const isHolidayTrigger = Array.isArray(messages) && messages.some(
+  // 前端标志只是触发意图：后端必须独立确认北京时间节日 + 当前角色确为最爱角色
+  const hasHolidayTrigger = messages.some(
     (m: any) => m && m.role === 'user' && String(m.content || '').includes(HOLIDAY_TRIGGER),
   );
+  const isHolidayTrigger =
+    hasHolidayTrigger &&
+    isHolidayTodayBeijing() &&
+    !!characterId &&
+    (await findFavoriteCharacterId(env, user.id)) === characterId;
 
   const rawMode = String(body?.mode || 'basic');
   const mode: 'basic' | 'super' | 'phone' =
@@ -1491,7 +1529,7 @@ async function handleChat(request: Request, env: any, ctx?: any) {
     .map((m: any) => ({
       role: m.role,
       content:
-        isHolidayTrigger && String(m.content || '').includes(HOLIDAY_TRIGGER)
+        hasHolidayTrigger && String(m.content || '').includes(HOLIDAY_TRIGGER)
           ? ''
           : sanitizeChatText(m.content),
     }));
@@ -2929,6 +2967,121 @@ async function handleNotificationList(env: any, user: any) {
   return json({ items, unreadCount: items.filter((i: any) => !i.read).length });
 }
 
+const FEEDBACK_TYPES = new Set(['bug', 'feature', 'other', 'suggestion']);
+const FEEDBACK_STATUSES = new Set(['pending', 'replied', 'closed']);
+
+function rowToFeedback(r: any) {
+  const feedbackType = FEEDBACK_TYPES.has(String(r.feedback_type)) ? String(r.feedback_type) : 'other';
+  return {
+    id: String(r.id),
+    userId: String(r.user_id),
+    userNickname: String(r.nickname || '用户'),
+    userAccount: String(r.short_id || r.user_id),
+    type: feedbackType,
+    feedbackType,
+    content: String(r.content || ''),
+    contact: r.contact ? String(r.contact) : '',
+    status: FEEDBACK_STATUSES.has(String(r.status)) ? String(r.status) : 'pending',
+    reply: r.reply ? String(r.reply) : '',
+    repliedBy: r.replied_by ? String(r.replied_by) : '',
+    createdAt: String(r.created_at || ''),
+    repliedAt: r.replied_at ? String(r.replied_at) : undefined,
+  };
+}
+
+async function handleFeedbackSubmit(request: Request, env: any, user: any) {
+  const body: any = await request.json().catch(() => ({}));
+  const content = String(body.content || '').trim();
+  const contact = String(body.contact || '').trim();
+  const requestedType = String(body.feedbackType || body.type || 'other');
+  const feedbackType = FEEDBACK_TYPES.has(requestedType) ? requestedType : 'other';
+  if (!content) return fail('反馈内容不能为空');
+  if (content.length > 5000) return fail('反馈内容不能超过 5000 字');
+  if (contact.length > 200) return fail('联系方式不能超过 200 字');
+
+  const id = `fb_${crypto.randomUUID()}`;
+  const now = new Date().toISOString();
+  await env.DB.prepare(
+    `INSERT INTO feedbacks
+     (id, user_id, feedback_type, content, contact, status, created_at, updated_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?6)`,
+  )
+    .bind(id, user.id, feedbackType, content, contact || null, now)
+    .run();
+
+  await createNotification(env, {
+    id: `n_feedback_received_${id}`,
+    kind: 'notice',
+    userId: user.id,
+    title: '您的反馈已收到',
+    content: '我们已收到您的反馈，会在核实后尽快处理。',
+  });
+
+  const admins: any = await env.DB.prepare("SELECT id FROM users WHERE role = 'admin'").all();
+  for (const admin of admins.results || []) {
+    await createNotification(env, {
+      id: `n_feedback_admin_${id}_${admin.id}`,
+      kind: 'notice',
+      userId: String(admin.id),
+      title: '有新的待处理反馈',
+      content: `${user.nickname || '用户'} 提交了一条反馈，请及时处理。`,
+    });
+  }
+
+  const row: any = await env.DB.prepare(
+    `SELECT f.*, u.nickname, u.short_id FROM feedbacks f
+     LEFT JOIN users u ON u.id = f.user_id WHERE f.id = ?1`,
+  ).bind(id).first();
+  return json({ success: true, feedback: rowToFeedback(row) });
+}
+
+async function handleMyFeedbacks(env: any, user: any) {
+  const res: any = await env.DB.prepare(
+    `SELECT f.*, u.nickname, u.short_id FROM feedbacks f
+     LEFT JOIN users u ON u.id = f.user_id
+     WHERE f.user_id = ?1 ORDER BY f.created_at DESC LIMIT 100`,
+  ).bind(user.id).all();
+  return json({ items: (res.results || []).map(rowToFeedback) });
+}
+
+async function handleAdminFeedbacks(request: Request, env: any, user: any) {
+  if (user.role !== 'admin') return fail('无权限', 403);
+  const status = new URL(request.url).searchParams.get('status') || '';
+  const filtered = FEEDBACK_STATUSES.has(status);
+  const sql = `SELECT f.*, u.nickname, u.short_id FROM feedbacks f
+               LEFT JOIN users u ON u.id = f.user_id
+               ${filtered ? 'WHERE f.status = ?1' : ''}
+               ORDER BY f.created_at DESC LIMIT 200`;
+  const stmt = env.DB.prepare(sql);
+  const res: any = filtered ? await stmt.bind(status).all() : await stmt.all();
+  const items = (res.results || []).map(rowToFeedback);
+  return json({ items, total: items.length });
+}
+
+async function handleAdminFeedbackReply(request: Request, env: any, user: any, id: string) {
+  if (user.role !== 'admin') return fail('无权限', 403);
+  const body: any = await request.json().catch(() => ({}));
+  const status = String(body.status || '');
+  const reply = String(body.reply || '').trim();
+  if (status !== 'replied' && status !== 'closed') return fail('无效的反馈状态');
+  if (!reply) return fail('回复内容不能为空');
+  const row: any = await env.DB.prepare('SELECT user_id FROM feedbacks WHERE id = ?1').bind(id).first();
+  if (!row) return fail('反馈不存在', 404);
+  const now = new Date().toISOString();
+  await env.DB.prepare(
+    `UPDATE feedbacks SET status = ?1, reply = ?2, replied_by = ?3, replied_at = ?4, updated_at = ?4
+     WHERE id = ?5`,
+  ).bind(status, reply, user.id, now, id).run();
+  await createNotification(env, {
+    id: `n_feedback_reply_${id}_${Date.now()}`,
+    kind: 'notice',
+    userId: String(row.user_id),
+    title: status === 'replied' ? '您的反馈已回复' : '您的反馈已关闭',
+    content: reply,
+  });
+  return json({ success: true });
+}
+
 /** 登录/注册后检查：用户须知是否还没读 */
 async function handlePendingNotice(env: any, user: any) {
   const row: any = await env.DB.prepare(
@@ -3566,6 +3719,13 @@ async function handleOrderCreate(request: Request, env: any, user: any) {
   )
     .bind(id, user.id, user.nickname || '', amountFen, coins, 'pending', 'qr', now)
     .run();
+  await createNotification(env, {
+    id: `n_order_submitted_${id}`,
+    kind: 'notice',
+    userId: user.id,
+    title: '您的订单已提交审核',
+    content: `订单 ${id} 已提交审核，请耐心等待管理员确认。`,
+  });
   return json({ order: { id, amountFen, coins, status: 'pending', createdAt: now } });
 }
 
@@ -3661,17 +3821,35 @@ async function handleAdminOrderConfirm(env: any, user: any, id: string) {
       'recharge',
       `充值 ¥${(Number(row.amount_fen || 0) / 100).toFixed(2)}`,
     );
+    await createNotification(env, {
+      id: `n_order_paid_${id}`,
+      kind: 'notice',
+      userId: String(row.user_id),
+      title: '充值订单已通过',
+      content: `您的充值订单已审核通过，${coins} 币已到账。`,
+    });
   }
   return json({ ok: true, coins });
 }
 
 async function handleAdminOrderReject(env: any, user: any, id: string) {
   if (user.role !== 'admin') return fail('无权限', 403);
-  await env.DB.prepare(
+  const row: any = await env.DB.prepare('SELECT user_id, status FROM orders WHERE id = ?1').bind(id).first();
+  if (!row) return fail('订单不存在', 404);
+  if (row.status !== 'pending') return json({ ok: true, already: true });
+  const upd: any = await env.DB.prepare(
     "UPDATE orders SET status = 'rejected', updated_at = ?1 WHERE id = ?2 AND status = 'pending'",
   )
     .bind(new Date().toISOString(), id)
     .run();
+  if (!upd?.meta?.changes) return json({ ok: true, already: true });
+  await createNotification(env, {
+    id: `n_order_rejected_${id}`,
+    kind: 'notice',
+    userId: String(row.user_id),
+    title: '充值订单未通过审核',
+    content: '您的充值订单未通过审核，请核对付款信息后重新提交或联系管理员。',
+  });
   return json({ ok: true });
 }
 
@@ -4060,9 +4238,13 @@ async function handleAdminNotifications(env: any) {
   const submitted: any = await env.DB.prepare(
     "SELECT COUNT(*) AS n FROM orders WHERE status = 'pending' AND submitted_at IS NOT NULL",
   ).first();
+  const feedback: any = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM feedbacks WHERE status = 'pending'",
+  ).first();
   return json({
     pendingOrders: Number(pending?.n || 0),
     awaitingReview: Number(submitted?.n || 0),
+    pendingFeedbacks: Number(feedback?.n || 0),
     lastPendingAt: pending?.last || null,
   });
 }
@@ -5151,13 +5333,24 @@ export const onRequest = async (ctx: any): Promise<Response> => {
       return await handleNotificationList(env, user);
     }
 
+    if (path === '/feedback' && method === 'POST') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleFeedbackSubmit(request, env, user);
+    }
+    if (path === '/feedback/my' && method === 'GET') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleMyFeedbacks(env, user);
+    }
+
     if (path === '/notifications/pending-notice' && method === 'GET') {
       const user = await getSessionUser(env, request);
       if (!user) return fail('请先登录', 401);
       return await handlePendingNotice(env, user);
     }
 
-    if (path === '/notifications/read' && method === 'POST') {
+    if (path === '/notifications/read' && (method === 'PUT' || method === 'POST')) {
       const user = await getSessionUser(env, request);
       if (!user) return fail('请先登录', 401);
       return await handleNotificationRead(request, env, user);
@@ -5404,6 +5597,18 @@ export const onRequest = async (ctx: any): Promise<Response> => {
       const user = await getSessionUser(env, request);
       if (!user || user.role !== 'admin') return fail('无权限', 403);
       return await handleAdminNotifications(env);
+    }
+
+    if (path === '/admin/feedbacks' && method === 'GET') {
+      const user = await getSessionUser(env, request);
+      if (!user || user.role !== 'admin') return fail('无权限', 403);
+      return await handleAdminFeedbacks(request, env, user);
+    }
+    const adminFeedbackMatch = path.match(/^\/admin\/feedbacks\/([^/]+)$/);
+    if (adminFeedbackMatch && method === 'PUT') {
+      const user = await getSessionUser(env, request);
+      if (!user || user.role !== 'admin') return fail('无权限', 403);
+      return await handleAdminFeedbackReply(request, env, user, adminFeedbackMatch[1]);
     }
 
     if (path === '/admin/notices' && method === 'GET') {

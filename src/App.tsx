@@ -206,6 +206,7 @@ const App = () => {
       <Route path="/admin" element={<RequireAuth><AdminPage /></RequireAuth>} />
       <Route path="/admin/characters" element={<AdminPage />} />
       <Route path="/admin/recharge" element={<AdminPage />} />
+      <Route path="/admin/feedback" element={<AdminPage />} />
       <Route path="/admin/invitation" element={<InvitationPage />} />
       <Route path="/admin/character/edit/:id" element={<CharacterEditPage />} />
       <Route path="/chat/:id" element={<ChatPage />} />
@@ -217,7 +218,7 @@ const App = () => {
       <Route path="/recharge" element={<RechargePage />} />
       <Route path="/recharge/expense" element={<ExpenseRecordPage />} />
       <Route path="/welfare" element={<RequireAuth><WelfarePage /></RequireAuth>} />
-      <Route path="/feedback" element={<FeedbackPage />} />
+      <Route path="/feedback" element={<RequireAuth><FeedbackPage /></RequireAuth>} />
       <Route path="/announcements" element={<AnnouncementListPage />} />
       <Route path="/announcements/:id" element={<AnnouncementDetailPage />} />
       <Route path="/post/create" element={<CreatePostPage />} />

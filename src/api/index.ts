@@ -6,6 +6,7 @@ import type {
   UserStatus,
   Feedback,
   FeedbackStatus,
+  FeedbackPayload,
   Announcement,
   AdminAction,
   Post,
@@ -176,11 +177,12 @@ export const characterApi = {
 
 // =============== Feedback API ===============
 export const feedbackApi = {
-  async submit(payload: unknown): Promise<{ success: true }> {
-    return delay({ success: true });
+  async submit(payload: FeedbackPayload): Promise<{ success: true; feedback: Feedback }> {
+    return apiFetch('/api/feedback', { method: 'POST', body: JSON.stringify(payload) });
   },
   async myList(_params?: unknown): Promise<{ items: Feedback[]; total: number }> {
-    return delay({ items: [], total: 0 });
+    const data = await apiFetch<{ items: Feedback[] }>('/api/feedback/my');
+    return { items: data.items, total: data.items.length };
   },
 };
 
@@ -238,8 +240,10 @@ export const adminApi = {
   async characters(_params: { page: number; pageSize: number; keyword?: string }): Promise<{ items: Character[]; total: number }> {
     return delay({ items: MOCK_CHARACTERS, total: MOCK_CHARACTERS.length });
   },
-  async feedbacks(_params: { page: number; pageSize: number; status?: FeedbackStatus }): Promise<{ items: Feedback[]; total: number }> {
-    return delay({ items: [], total: 0 });
+  async feedbacks(params: { page: number; pageSize: number; status?: FeedbackStatus }): Promise<{ items: Feedback[]; total: number }> {
+    const query = new URLSearchParams({ page: String(params.page), pageSize: String(params.pageSize) });
+    if (params.status) query.set('status', params.status);
+    return apiFetch(`/api/admin/feedbacks?${query.toString()}`);
   },
   async announcements(_params: { page: number; pageSize: number }): Promise<{ items: Announcement[]; total: number }> {
     return delay({ items: [], total: 0 });
@@ -259,7 +263,12 @@ export const adminApi = {
   async batchDeactivateCharacters(_ids: string[]): Promise<{ updated: number }> { return delay({ updated: _ids.length }); },
   async batchDeleteCharacters(_ids: string[]): Promise<{ updated: number }> { return delay({ updated: _ids.length }); },
 
-  async replyFeedback(_id: string, _status: FeedbackStatus, _reply: string): Promise<{ success: true }> { return delay({ success: true }); },
+  async replyFeedback(id: string, status: FeedbackStatus, reply: string): Promise<{ success: true }> {
+    return apiFetch(`/api/admin/feedbacks/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ status, reply }),
+    });
+  },
   async createAnnouncement(payload: { title: string; content: string }): Promise<Announcement> {
     return delay({ id: String(Date.now()), title: payload.title, content: payload.content, createdAt: new Date().toISOString() });
   },

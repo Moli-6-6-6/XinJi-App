@@ -1,39 +1,32 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft } from 'lucide-react';
-
-interface AnnouncementDetail {
-  id: number;
-  title: string;
-  content: string;
-  isPinned: boolean;
-  time: string;
-}
-
-const STORAGE_KEY = 'announcements';
+import { useNotifications } from '@client/src/contexts/NotificationContext';
 
 const AnnouncementDetailPage: React.FC = () => {
   const navigate = useNavigate();
   const { id } = useParams<{ id: string }>();
-  const [item, setItem] = useState<AnnouncementDetail | null>(null);
+  const { notifications, fetchNotifications, markAsRead } = useNotifications();
   const [loading, setLoading] = useState(true);
+  const item = notifications.find((notice) => notice.id === id) || null;
 
   useEffect(() => {
-    let found: AnnouncementDetail | null = null;
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const list = JSON.parse(raw) as AnnouncementDetail[];
-        if (Array.isArray(list)) {
-          found = list.find((a) => String(a.id) === id) ?? null;
-        }
-      }
-    } catch {
-      found = null;
-    }
-    setItem(found);
-    setLoading(false);
-  }, [id]);
+    let active = true;
+    setLoading(true);
+    void fetchNotifications()
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [fetchNotifications]);
+
+  useEffect(() => {
+    if (!item || item.read || item.id === 'n_user_notice') return;
+    void markAsRead(item.id).catch(() => {});
+  }, [item?.id, item?.read, markAsRead]);
 
   return (
     <div className="h-full overflow-y-auto bg-white">
@@ -52,7 +45,7 @@ const AnnouncementDetailPage: React.FC = () => {
       {!loading && item ? (
         <article className="px-5 pt-6">
           <h2 className="text-lg font-bold leading-snug text-black">{item.title}</h2>
-          <p className="mt-2 text-[11px] text-gray-400">发布于：{item.time}</p>
+          <p className="mt-2 text-[11px] text-gray-400">发布于：{new Date(item.createdAt).toLocaleString('zh-CN')}</p>
           <p className="mt-5 whitespace-pre-wrap text-sm leading-7 text-gray-900">
             {item.content}
           </p>

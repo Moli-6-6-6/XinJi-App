@@ -2,14 +2,14 @@ import { useEffect, useState } from 'react';
 import { Outlet, useLocation, useNavigate, NavLink } from 'react-router-dom';
 import { Compass, MessageCircle, History, User } from 'lucide-react';
 import { useAuth } from '@client/src/contexts/AuthContext';
+import { useNotifications } from '@client/src/contexts/NotificationContext';
 
 const BottomNav = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const { user } = useAuth();
+  const { unreadCount, fetchNotifications } = useNotifications();
   const [inboxUnread, setInboxUnread] = useState(0);
-  // 官方通知未读数：与帖子互动分开统计，展示在「我的」入口上
-  const [noticeUnread, setNoticeUnread] = useState(0);
   // 社区新帖：上次看过之后新发布的帖子数
   const [newPostCount, setNewPostCount] = useState(0);
 
@@ -31,27 +31,9 @@ const BottomNav = () => {
       }
     };
 
-    // 官方通知未读：打开通知页时会被标记已读，这里只负责计数
-    const loadNoticeUnread = async () => {
-      try {
-        const res = await fetch('/api/notifications', { credentials: 'same-origin' });
-        if (!res.ok) {
-          if (!cancelled) setNoticeUnread(0);
-          return;
-        }
-        const data = await res.json().catch(() => ({}));
-        const list: any[] = Array.isArray(data.items) ? data.items : [];
-        const n = list.filter((i) => !i?.read && i?.id !== 'n_user_notice').length;
-        if (!cancelled) setNoticeUnread(n);
-      } catch {
-        /* 忽略 */
-      }
-    };
-
     const loadUnread = async () => {
       if (!user) {
         setInboxUnread(0);
-        setNoticeUnread(0);
         setNewPostCount(0);
         return;
       }
@@ -87,17 +69,15 @@ const BottomNav = () => {
       } catch {
         /* 忽略 */
       }
-      await loadNoticeUnread();
+      await fetchNotifications().catch(() => {});
     };
 
     const onInboxUpdated = (event: Event) => updateUnread((event as CustomEvent).detail || {});
     const onInboxSeen = () => setInboxUnread(0);
-    const onNoticeSeen = () => setNoticeUnread(0);
     const onCommunitySeen = () => setNewPostCount(0);
 
     window.addEventListener('feed-inbox-updated', onInboxUpdated);
     window.addEventListener('feed-inbox-seen', onInboxSeen);
-    window.addEventListener('notices-seen', onNoticeSeen);
     window.addEventListener('community-seen', onCommunitySeen);
 
     void loadUnread();
@@ -117,10 +97,9 @@ const BottomNav = () => {
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('feed-inbox-updated', onInboxUpdated);
       window.removeEventListener('feed-inbox-seen', onInboxSeen);
-      window.removeEventListener('notices-seen', onNoticeSeen);
       window.removeEventListener('community-seen', onCommunitySeen);
     };
-  }, [user, location.pathname]);
+  }, [user, location.pathname, fetchNotifications]);
 
   const hideOnPages = [
     '/chat/', '/phone/', '/login', '/register', '/create', '/recharge', '/admin',
@@ -185,12 +164,12 @@ const BottomNav = () => {
             <div className="relative flex flex-col items-center">
               <User className={`w-5 h-5 ${isActive ? 'text-rose-800 dark:text-rose-400' : 'text-gray-500 dark:text-gray-400'}`} />
               <span className={`text-[10px] mt-0.5 ${isActive ? 'text-rose-800 dark:text-rose-400' : 'text-gray-500 dark:text-gray-400'}`}>我的</span>
-              {noticeUnread > 0 && (
+              {unreadCount > 0 && (
                 <span
                   className="absolute -right-3 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-[9px] font-bold text-white"
                   style={{ backgroundColor: '#ef4444' }}
                 >
-                  {noticeUnread > 99 ? '99+' : noticeUnread}
+                  {unreadCount > 99 ? '99+' : unreadCount}
                 </span>
               )}
             </div>

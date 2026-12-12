@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useAuth } from '@client/src/contexts/AuthContext';
+import { useNotifications } from '@client/src/contexts/NotificationContext';
 import NoticeModal from '@client/src/components/NoticeModal';
 
 interface PendingNotice {
@@ -14,6 +15,7 @@ interface PendingNotice {
  */
 export default function UserNoticeGate() {
   const { user } = useAuth();
+  const { markAsRead } = useNotifications();
   const [notice, setNotice] = useState<PendingNotice | null>(null);
   const [open, setOpen] = useState(false);
 
@@ -53,16 +55,10 @@ export default function UserNoticeGate() {
     setNotice(null);
     if (!current) return;
     try {
-      await fetch('/api/notifications/read', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
-        body: JSON.stringify({ ids: [current.id] }),
-      });
+      await markAsRead(current.id);
     } catch {
-      /* ignore */
+      /* 已读失败时不伪造全局状态 */
     }
-    window.dispatchEvent(new CustomEvent('xj-notifications-changed'));
   };
 
   return (

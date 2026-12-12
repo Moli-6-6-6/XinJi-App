@@ -2,16 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, Bell } from 'lucide-react';
 import { useAuth } from '@client/src/contexts/AuthContext';
-
-interface NoticeItem {
-  id: string;
-  kind: 'announcement' | 'notice' | 'activity';
-  title: string;
-  content: string;
-  pinned: boolean;
-  read: boolean;
-  createdAt: string;
-}
+import { useNotifications } from '@client/src/contexts/NotificationContext';
 
 const KIND_LABEL: Record<string, string> = {
   announcement: '公告',
@@ -34,48 +25,29 @@ function formatRelativeTime(value: string): string {
 const AnnouncementListPage: React.FC = () => {
   const navigate = useNavigate();
   const { user } = useAuth();
-  const [items, setItems] = useState<NoticeItem[]>([]);
+  const {
+    notifications: items,
+    fetchNotifications,
+    markAsRead,
+    markAllAsRead,
+  } = useNotifications();
   const [loading, setLoading] = useState(true);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch('/api/notifications', { credentials: 'same-origin' });
-      if (res.status === 401) {
-        navigate('/login', { replace: true });
-        return;
-      }
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data?.message || '加载失败');
-      const list: NoticeItem[] = Array.isArray(data.items) ? data.items : [];
-      setItems(list);
-
-      // 打开通知页时，把除「用户须知」以外的未读消息标记为已读；
-      // 用户须知要等内容页读完 5 秒后才算已读。
-      const unreadIds = list
-        .filter((item) => !item.read && item.id !== 'n_user_notice')
-        .map((item) => item.id);
-      if (unreadIds.length > 0) {
-        void fetch('/api/notifications/read', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'same-origin',
-          // keepalive：即使用户马上返回，请求也能发完，避免"已读又变未读"
-          keepalive: true,
-          body: JSON.stringify({ ids: unreadIds }),
-        })
-          .then(() => {
-            window.dispatchEvent(new CustomEvent('notices-seen'));
-          })
-          .catch(() => {});
+      const list = await fetchNotifications();
+      if (list.some((item) => !item.read && item.id !== 'n_user_notice')) {
+        // 等待服务端确认批量已读后，由 Context 一次性更新列表和全局未读数
+        await markAllAsRead();
       }
     } catch {
-      setItems([]);
+      /* 加载或已读失败时保留现有全局状态，允许点击单条重试 */
     } finally {
       setLoading(false);
     }
-  }, [navigate]);
+  }, [fetchNotifications, markAllAsRead]);
 
   useEffect(() => {
     if (!user) {
@@ -85,7 +57,16 @@ const AnnouncementListPage: React.FC = () => {
     void load();
   }, [load, navigate, user]);
 
-  const toggle = (id: string) => {
+  const toggle = async (id: string) => {
+    const target = items.find((item) => item.id === id);
+    if (target && !target.read && id !== 'n_user_notice') {
+      try {
+        // 必须先等待 PUT 成功，再由 Context 更新全局状态
+        await markAsRead(id);
+      } catch {
+        return;
+      }
+    }
     setExpanded((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
@@ -120,7 +101,7 @@ const AnnouncementListPage: React.FC = () => {
               <li key={item.id} className="rounded-2xl bg-white shadow-sm dark:bg-gray-800">
                 <button
                   type="button"
-                  onClick={() => toggle(item.id)}
+                  onClick={() => void toggle(item.id)}
                   className="w-full px-4 py-3.5 text-left"
                 >
                   <div className="flex items-center gap-2">

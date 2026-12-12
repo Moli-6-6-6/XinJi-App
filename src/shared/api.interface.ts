@@ -194,6 +194,7 @@ export interface Feedback {
 export interface FeedbackPayload {
   content: string;
   contact?: string;
+  feedbackType?: FeedbackType;
 }
 
 // =============== Announcement ===============
