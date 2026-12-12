@@ -54,6 +54,7 @@ const RechargePage: React.FC = () => {
   const [order, setOrder] = useState<OrderInfo | null>(null);
   const [creating, setCreating] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
   const [myOrders, setMyOrders] = useState<MyOrder[]>([]);
   const [ordersLoaded, setOrdersLoaded] = useState(false);
   const [paidDone, setPaidDone] = useState(false);
@@ -91,7 +92,7 @@ const RechargePage: React.FC = () => {
 
   // 轮询订单状态：管理员确认后自动到账
   useEffect(() => {
-    if (!order || order.status !== 'pending' || paidDone) return;
+    if (!order || !order.id || order.status !== 'pending' || paidDone) return;
     const timer = window.setInterval(async () => {
       try {
         const res = await fetch(`/api/orders/${encodeURIComponent(order.id)}`, {
@@ -117,48 +118,56 @@ const RechargePage: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [order, paidDone, refreshUser, loadOrders]);
 
-  const handleCreate = async (tier: Tier) => {
+  // 点「立即充值」只生成本地草稿、弹出收款码，不落库；用户点「我已付款」后才创建订单。
+  const handleCreate = (tier: Tier) => {
     if (creating) return;
     setCreating(true);
     setPaidDone(false);
-    try {
-      const res = await fetch('/api/orders', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
-        body: JSON.stringify({ amountFen: tier.yuan * 100 }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data?.message || '创建订单失败');
-      setOrder(data.order as OrderInfo);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : '创建订单失败');
-    } finally {
-      setCreating(false);
-    }
+    setSubmitted(false);
+    const coins = tier.base + (showFirst ? tier.bonus : 0);
+    setOrder({
+      id: '',
+      amountFen: tier.yuan * 100,
+      coins,
+      status: 'pending',
+      createdAt: new Date().toISOString(),
+    });
+    setCreating(false);
   };
 
   const handleSubmitted = async () => {
     if (!order || submitting) return;
     setSubmitting(true);
     try {
-      const res = await fetch(`/api/orders/${encodeURIComponent(order.id)}/submit`, {
+      // 先创建订单（这一步才落库），再提交给管理员审核
+      const createRes = await fetch('/api/orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ amountFen: order.amountFen }),
+      });
+      const createData = await createRes.json().catch(() => ({}));
+      if (!createRes.ok) throw new Error(createData?.message || '创建订单失败');
+      const created = createData.order as OrderInfo;
+      const subRes = await fetch(`/api/orders/${encodeURIComponent(created.id)}/submit`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
         body: JSON.stringify({}),
       });
-      if (!res.ok) throw new Error('提交失败');
+      if (!subRes.ok) throw new Error('提交失败');
+      setOrder(created);
+      setSubmitted(true);
       toast.success('已提交，等待管理员确认（通常几分钟内）');
-    } catch {
-      toast.error('提交失败，请重试');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '提交失败，请重试');
     } finally {
       setSubmitting(false);
     }
   };
 
   const copyOrderId = async () => {
-    if (!order) return;
+    if (!order?.id) return;
     try {
       await navigator.clipboard.writeText(order.id);
       toast.success('订单号已复制');
@@ -328,8 +337,8 @@ const RechargePage: React.FC = () => {
                 <div className="mt-3 flex items-center justify-between rounded-xl bg-gray-50 px-3 py-2 dark:bg-gray-900">
                   <span className="text-[11px] text-gray-500">订单号</span>
                   <button onClick={copyOrderId} className="flex items-center gap-1 text-[11px] text-gray-700 dark:text-gray-300">
-                    {order.id}
-                    <Copy className="h-3 w-3" />
+                    {order.id || '提交后生成'}
+                    {order.id ? <Copy className="h-3 w-3" /> : null}
                   </button>
                 </div>
 
@@ -366,10 +375,10 @@ const RechargePage: React.FC = () => {
 
                 <button
                   onClick={handleSubmitted}
-                  disabled={submitting}
+                  disabled={submitting || submitted}
                   className="mt-3 w-full rounded-full bg-rose-500 py-3 text-sm font-semibold text-white disabled:opacity-60"
                 >
-                  {submitting ? '提交中…' : '我已付款，通知管理员'}
+                  {submitted ? '已提交，等待管理员确认' : submitting ? '提交中…' : '我已付款，通知管理员'}
                 </button>
                 <p className="mt-2 text-center text-[11px] text-gray-400">页面会自动检测到账，不用手动刷新</p>
               </>

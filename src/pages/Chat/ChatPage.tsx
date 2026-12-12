@@ -24,6 +24,7 @@ import {
   Download,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { isHolidayToday, todayKey, formatCountdown } from '@shared/holidays';
 import { characterApi, extractErrorMessage } from '@client/src/api/index';
 import { useAuth } from '@client/src/contexts/AuthContext';
 import TipModal from '@client/src/components/TipModal';
@@ -162,10 +163,11 @@ const getLinkUrl = (content: string): string => LINK_MSG_PATTERN.exec(content)?.
 
 const GIFT_MSG_PREFIX = '[[gift]]';
 const RECEIVE_MSG_PREFIX = '[[receive]]';
-const getGift = (content: string): { id: string; amount: number } | null => {
+const HOLIDAY_TRIGGER = '[SYSTEM_TRIGGER: HOLIDAY]';
+const getGift = (content: string): { id: string; amount: number; expiresAt?: string } | null => {
   if (!content.startsWith(GIFT_MSG_PREFIX)) return null;
-  const [id, amount] = content.slice(GIFT_MSG_PREFIX.length).split('|');
-  return id ? { id, amount: Number(amount) || 0 } : null;
+  const parts = content.slice(GIFT_MSG_PREFIX.length).split('|');
+  return parts[0] ? { id: parts[0], amount: Number(parts[1]) || 0, expiresAt: parts[2] || undefined } : null;
 };
 const getReceive = (content: string): { amount: number } | null => {
   if (!content.startsWith(RECEIVE_MSG_PREFIX)) return null;
@@ -487,7 +489,9 @@ const ChatPage: React.FC = () => {
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   // 角色转账：服务端通过响应头下发待领取礼物
-  const pendingGiftRef = useRef<{ id: string; amount: number } | null>(null);
+  const pendingGiftRef = useRef<{ id: string; amount: number; expiresAt?: string } | null>(null);
+  const [nowTick, setNowTick] = useState(0); // 每秒刷新，驱动节日转账倒计时
+  const holidayFiredRef = useRef(false);
   const [claimInfo, setClaimInfo] = useState<{ amount: number; characterName: string } | null>(null);
   const [claimedGiftIds, setClaimedGiftIds] = useState<string[]>([]);
   const [claimingGiftId, setClaimingGiftId] = useState('');
@@ -602,6 +606,24 @@ const ChatPage: React.FC = () => {
       cancelled = true;
     };
   }, [characterId, user?.id]);
+
+  // 存在未领取的节日转账时，每秒刷新一次用于倒计时
+  const hasExpiringGift = messages.some((m) => {
+    const g = getGift(m.content);
+    return !!(g?.expiresAt && !claimedGiftIds.includes(g.id));
+  });
+  useEffect(() => {
+    if (!hasExpiringGift) return;
+    const t = window.setInterval(() => setNowTick((n) => n + 1), 1000);
+    return () => window.clearInterval(t);
+  }, [hasExpiringGift]);
+  void nowTick; // 仅用于触发重渲染
+
+  // 节日专属转账：节假日 + 当前角色是最爱角色 + 今天没触发过 → 隐式触发
+  useEffect(() => {
+    if (!user || !characterId || !character || loading) return;
+    void triggerHolidayGiftIfEligible(character);
+  }, [user?.id, characterId, character?.id, loading]);
 
   useEffect(() => {
     if (!characterId) return;
@@ -929,6 +951,7 @@ const ChatPage: React.FC = () => {
     char: Character,
     historyMessages: ChatMessage[],
     onStream?: (content: string) => void,
+    opts?: { noLengthHint?: boolean },
   ): Promise<string> => {
       // 1. 定义不同模式的尺度规则
       const MODE_PROMPT: Record<'basic' | 'thinking', string> = {
@@ -999,7 +1022,7 @@ const ChatPage: React.FC = () => {
       // 仅用于后端按摘要时间过滤旧对话，发给大模型前会被剥掉
       createdAt: m.createdAt,
     })),
-    { role: 'user', content: isRewriteRequest ? content : `${content}\n\n${lengthHint}` },
+    { role: 'user', content: isRewriteRequest || opts?.noLengthHint ? content : `${content}\n\n${lengthHint}` },
   ];
 
     const temperature = chatMode === 'thinking' ? 0.9 : 0.7;
@@ -1066,8 +1089,16 @@ const ChatPage: React.FC = () => {
 
     const giftHeader = res.headers.get('X-Coin-Gift') || '';
     if (giftHeader) {
-      const [gid, amt] = giftHeader.split(':');
-      if (gid) pendingGiftRef.current = { id: gid, amount: Number(amt) || 0 };
+      // 格式 id:amount[:expiresAt]，expiresAt 是含冒号的 ISO 串，只按前两个冒号切分
+      const c1 = giftHeader.indexOf(':');
+      const c2 = giftHeader.indexOf(':', c1 + 1);
+      if (c1 > 0) {
+        pendingGiftRef.current = {
+          id: giftHeader.slice(0, c1),
+          amount: Number(giftHeader.slice(c1 + 1, c2 > 0 ? c2 : undefined)) || 0,
+          expiresAt: c2 > 0 ? giftHeader.slice(c2 + 1) : undefined,
+        };
+      }
     }
 
     const reader = res.body.getReader();
@@ -1215,8 +1246,12 @@ const ChatPage: React.FC = () => {
     }
   };
 
-  const claimGift = async (gift: { id: string; amount: number }) => {
+  const claimGift = async (gift: { id: string; amount: number; expiresAt?: string }) => {
     if (claimingGiftId) return;
+    if (gift.expiresAt && Date.now() > Date.parse(gift.expiresAt)) {
+      toast.error('转账已过期作废');
+      return;
+    }
     setClaimingGiftId(gift.id);
     try {
       const res = await fetch('/api/coin-gift/claim', {
@@ -1423,7 +1458,7 @@ const ChatPage: React.FC = () => {
               id: `msg-${Date.now()}-gift`,
               conversationId: characterId,
               role: 'assistant',
-              content: `[[gift]]${gift.id}|${gift.amount}`,
+              content: `[[gift]]${gift.id}|${gift.amount}${gift.expiresAt ? `|${gift.expiresAt}` : ''}`,
               createdAt: new Date().toISOString(),
             },
           ];
@@ -1438,6 +1473,132 @@ const ChatPage: React.FC = () => {
       stopPlayback();
       setIsTyping(false);
       setIsSending(false);
+    }
+  };
+
+  /** 节日专属转账：节假日 + 当前角色是最爱角色 + 今天没触发过 → 隐式发一条节日触发 */
+  const triggerHolidayGiftIfEligible = async (char: Character): Promise<void> => {
+    if (!characterId || !char || !isHolidayToday() || holidayFiredRef.current) return;
+    holidayFiredRef.current = true;
+    const key = `holiday_triggered_${todayKey()}`;
+    try {
+      if (localStorage.getItem(key)) return;
+    } catch {
+      /* 忽略 */
+    }
+    try {
+      const res = await fetch('/api/user/favorite-character', { credentials: 'same-origin' });
+      if (!res.ok) return;
+      const data = await res.json().catch(() => ({}));
+      const fav = String(data?.characterId || '');
+      if (!fav || fav !== characterId) return;
+      try {
+        localStorage.setItem(key, '1');
+      } catch {
+        /* 忽略 */
+      }
+      await triggerHolidayGift(char);
+    } catch {
+      /* 忽略：节日触发失败不影响正常聊天 */
+    }
+  };
+
+  /** 隐式发送 [SYSTEM_TRIGGER: HOLIDAY]，不渲染用户气泡，只渲染回复 + 转账卡片 */
+  const triggerHolidayGift = async (char: Character): Promise<void> => {
+    if (!characterId) return;
+    setIsTyping(true);
+    const replyMessage: ChatMessage = {
+      id: `msg-${Date.now()}-ai`,
+      conversationId: characterId,
+      role: 'assistant',
+      content: '',
+      createdAt: new Date().toISOString(),
+    };
+    let streamTarget = '';
+    let shownLen = 0;
+    let playbackTimer: number | null = null;
+    const paintReply = (text: string): void => {
+      if (!text) return;
+      setMessages((prev) => {
+        const index = prev.findIndex((m: ChatMessage) => m.id === replyMessage.id);
+        if (index === -1) return [...prev, { ...replyMessage, content: text }];
+        const next = [...prev];
+        next[index] = { ...next[index], content: text };
+        return next;
+      });
+    };
+    const stopPlayback = (): void => {
+      if (playbackTimer !== null) {
+        window.clearInterval(playbackTimer);
+        playbackTimer = null;
+      }
+    };
+    const waitPlaybackDone = (maxMs = 15000): Promise<void> =>
+      new Promise<void>((resolve) => {
+        const startedAt = Date.now();
+        const timer = window.setInterval(() => {
+          try {
+            if (shownLen >= streamTarget.length || Date.now() - startedAt >= maxMs) {
+              window.clearInterval(timer);
+              resolve();
+            }
+          } catch {
+            window.clearInterval(timer);
+            resolve();
+          }
+        }, 30);
+      });
+    playbackTimer = window.setInterval(() => {
+      try {
+        if (shownLen >= streamTarget.length) return;
+        const remain = streamTarget.length - shownLen;
+        const step = remain > 160 ? 6 : remain > 60 ? 4 : remain > 20 ? 2 : 1;
+        shownLen = Math.min(streamTarget.length, shownLen + step);
+        paintReply(streamTarget.slice(0, shownLen));
+      } catch {
+        /* ignore */
+      }
+    }, 24);
+    try {
+      const replyText = await callChatApi(HOLIDAY_TRIGGER, char, messages, (s) => {
+        streamTarget = s;
+      }, { noLengthHint: true });
+      if (replyText) streamTarget = replyText;
+      await waitPlaybackDone();
+      stopPlayback();
+      setMessages((prev) => {
+        const index = prev.findIndex((m: ChatMessage) => m.id === replyMessage.id);
+        const next =
+          index === -1
+            ? [...prev, { ...replyMessage, content: replyText }]
+            : prev.map((m: ChatMessage) => (m.id === replyMessage.id ? { ...m, content: replyText } : m));
+        saveMessagesToStorage(characterId, next);
+        return next;
+      });
+      if (pendingGiftRef.current) {
+        const gift = pendingGiftRef.current;
+        pendingGiftRef.current = null;
+        setMessages((prev) => {
+          const next: ChatMessage[] = [
+            ...prev,
+            {
+              id: `msg-${Date.now()}-gift`,
+              conversationId: characterId,
+              role: 'assistant',
+              content: `[[gift]]${gift.id}|${gift.amount}${gift.expiresAt ? `|${gift.expiresAt}` : ''}`,
+              createdAt: new Date().toISOString(),
+            },
+          ];
+          saveMessagesToStorage(characterId, next);
+          return next;
+        });
+      }
+      void refreshUser();
+    } catch (err) {
+      console.warn('[holiday trigger]', err);
+    } finally {
+      stopPlayback();
+      setIsTyping(false);
     }
   };
 
@@ -1991,26 +2152,39 @@ const ChatPage: React.FC = () => {
               (() => {
                 const gift = getGift(msg.content)!;
                 const claimed = claimedGiftIds.includes(gift.id);
+                const giftCd = gift.expiresAt ? formatCountdown(gift.expiresAt, Date.now()) : null;
+                const giftExpired = !!giftCd?.expired;
                 return (
-                  <div className="w-[196px] overflow-hidden rounded-2xl bg-[#f6c79c] px-3 pb-1.5 pt-3">
+                  <div className={`w-[196px] overflow-hidden rounded-2xl px-3 pb-1.5 pt-3 ${giftExpired ? 'bg-gray-400' : 'bg-[#f6c79c]'}`}>
                     <div className="flex items-center gap-2.5">
                       <div className="flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-full border-[2.5px] border-white/85 text-[15px] text-white/85">
                         ¥
                       </div>
                       <div className="min-w-0 flex-1">
-                        <p className="text-[15px] leading-5 text-white">¥{gift.amount}</p>
+                        <p className="text-[15px] leading-5 text-white">
+                          ¥{gift.expiresAt ? Number(gift.amount).toFixed(2) : gift.amount}
+                        </p>
                         <p className="text-[13px] leading-4 text-white/85">角色转账</p>
+                        {giftCd && (
+                          <p className="text-[11px] text-white/70">{giftCd.text}</p>
+                        )}
                       </div>
                     </div>
                     <div className="mt-1.5 flex items-center justify-between">
                       <span className="text-[11px] text-white/60">转账</span>
                       <button
                         type="button"
-                        disabled={claimed || claimingGiftId === gift.id}
-                        onClick={() => void claimGift(gift)}
+                        disabled={claimed || claimingGiftId === gift.id || giftExpired}
+                        onClick={() => {
+                          if (giftExpired) {
+                            toast.error('转账已过期作废');
+                            return;
+                          }
+                          void claimGift(gift);
+                        }}
                         className="rounded bg-white/85 px-2 py-0.5 text-[11px] font-medium text-[#8a5a2b] disabled:opacity-60"
                       >
-                        {claimed ? '已领取' : claimingGiftId === gift.id ? '领取中…' : '领取'}
+                        {claimed ? '已领取' : claimingGiftId === gift.id ? '领取中…' : giftExpired ? '已过期' : '领取'}
                       </button>
                     </div>
                   </div>

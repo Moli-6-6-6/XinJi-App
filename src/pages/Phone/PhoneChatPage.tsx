@@ -6,6 +6,7 @@ import { Capacitor } from '@capacitor/core';
 import { Keyboard } from '@capacitor/keyboard';
 import { useAuth } from '@client/src/contexts/AuthContext';
 import type { Character } from '@shared/api.interface';
+import { isHolidayToday, todayKey, formatCountdown } from '@shared/holidays';
 
 interface PhoneMessage {
   id: string;
@@ -48,6 +49,7 @@ const LINK_TEXT_PREFIX = '[用户分享的链接：';
 const NOTICE_PREFIX = '[[notice]]';
 const GIFT_PREFIX = '[[gift]]';
 const RECEIVE_PREFIX = '[[receive]]';
+const HOLIDAY_TRIGGER = '[SYSTEM_TRIGGER: HOLIDAY]';
 
 function parseTransfer(content: string): { amount: string; note: string } | null {
   if (content.startsWith(TRANSFER_PREFIX)) {
@@ -82,11 +84,11 @@ function parseLink(content: string): string | null {
 
 const isNotice = (content: string) => content.startsWith(NOTICE_PREFIX);
 
-/** 角色转账：[gift]id|amount */
-function parseGift(content: string): { id: string; amount: number } | null {
+/** 角色转账：[gift]id|amount|expiresAt（expiresAt 仅节日转账有值） */
+function parseGift(content: string): { id: string; amount: number; expiresAt?: string } | null {
   if (!content.startsWith(GIFT_PREFIX)) return null;
-  const [id, amount] = content.slice(GIFT_PREFIX.length).split('|');
-  return { id: id || '', amount: Number(amount) || 0 };
+  const parts = content.slice(GIFT_PREFIX.length).split('|');
+  return { id: parts[0] || '', amount: Number(parts[1]) || 0, expiresAt: parts[2] || undefined };
 }
 
 /** 用户领取后留下的收款记录：[receive]amount */
@@ -153,7 +155,9 @@ export default function PhoneChatPage() {
   const [kbHeight, setKbHeight] = useState(0);
   const [dailyLimitOpen, setDailyLimitOpen] = useState(false);
   const [limitReached, setLimitReached] = useState(false);
+  const [nowTick, setNowTick] = useState(0); // 每秒刷新，驱动节日转账倒计时
   const todayCountRef = useRef(0);
+  const holidayFiredRef = useRef(false);
   const listRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const isComposingRef = useRef(false);
@@ -266,6 +270,8 @@ export default function PhoneChatPage() {
         if (loaded.length > 0 && lastActive > 0 && Date.now() - lastActive > 60 * 60 * 1000) {
           void triggerProactive(loaded);
         }
+        // 节日专属转账：节假日 + 当前角色是最爱角色 + 今天没触发过
+        void triggerHolidayGiftIfEligible(loaded);
         try {
           localStorage.setItem(activeKey, String(Date.now()));
         } catch {
@@ -292,6 +298,18 @@ export default function PhoneChatPage() {
     }, waitMs);
     return () => window.clearTimeout(timer);
   }, [limitReached]);
+
+  // 存在未领取的节日转账时，每秒刷新一次用于倒计时
+  const hasExpiringGift = messages.some((m) => {
+    const g = parseGift(m.content);
+    return !!(g?.expiresAt && !claimedIds.includes(g.id));
+  });
+  useEffect(() => {
+    if (!hasExpiringGift) return;
+    const t = window.setInterval(() => setNowTick((n) => n + 1), 1000);
+    return () => window.clearInterval(t);
+  }, [hasExpiringGift]);
+  void nowTick; // 仅用于触发重渲染
 
   const saveMessages = async (list: PhoneMessage[]) => {
     try {
@@ -342,7 +360,7 @@ export default function PhoneChatPage() {
   };
 
   /** 只发一次请求，后端负责拼装：人设 → 主聊天前情提要 → 手机规则 → 最近 15 条 → 当前输入 */
-  const callApi = async (text: string): Promise<{ reply: string; gift: { id: string; amount: number } | null }> => {
+  const callApi = async (text: string): Promise<{ reply: string; gift: { id: string; amount: number; expiresAt?: string } | null }> => {
     const res = await fetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -374,12 +392,20 @@ export default function PhoneChatPage() {
     }
     const reader = res.body?.getReader();
     if (!reader) throw new Error('无响应');
-    // 角色转账：服务端通过响应头下发待领取礼物
-    let gift: { id: string; amount: number } | null = null;
+    // 角色转账：服务端通过响应头下发待领取礼物。格式 id:amount[:expiresAt]，
+    // expiresAt 是含冒号的 ISO 串，所以只按前两个冒号切分。
+    let gift: { id: string; amount: number; expiresAt?: string } | null = null;
     const giftHeader = res.headers.get('X-Coin-Gift') || '';
     if (giftHeader) {
-      const [gid, amt] = giftHeader.split(':');
-      if (gid) gift = { id: gid, amount: Number(amt) || 0 };
+      const c1 = giftHeader.indexOf(':');
+      const c2 = giftHeader.indexOf(':', c1 + 1);
+      if (c1 > 0) {
+        gift = {
+          id: giftHeader.slice(0, c1),
+          amount: Number(giftHeader.slice(c1 + 1, c2 > 0 ? c2 : undefined)) || 0,
+          expiresAt: c2 > 0 ? giftHeader.slice(c2 + 1) : undefined,
+        };
+      }
     }
     const decoder = new TextDecoder();
     let buffer = '';
@@ -470,6 +496,62 @@ export default function PhoneChatPage() {
     }
   };
 
+  /** 节日专属转账：节假日 + 当前角色是最爱角色 + 今天没触发过 → 隐式发一条节日触发 */
+  const triggerHolidayGiftIfEligible = async (base: PhoneMessage[]) => {
+    if (!characterId || !isHolidayToday() || holidayFiredRef.current) return;
+    holidayFiredRef.current = true;
+    const key = `holiday_triggered_${todayKey()}`;
+    try {
+      if (localStorage.getItem(key)) return;
+    } catch {
+      /* ignore */
+    }
+    try {
+      const res = await fetch('/api/user/favorite-character', { credentials: 'same-origin' });
+      if (!res.ok) return;
+      const data = await res.json().catch(() => ({}));
+      const fav = String(data?.characterId || '');
+      if (!fav || fav !== characterId) return;
+      // 先打标记避免并发重复；后端也有 1 次/天兜底，重复触发不会多发币
+      try {
+        localStorage.setItem(key, '1');
+      } catch {
+        /* ignore */
+      }
+      await triggerHolidayGift(base);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  /** 隐式发送 [SYSTEM_TRIGGER: HOLIDAY]，不渲染用户气泡，只渲染回复 + 转账卡片 */
+  const triggerHolidayGift = async (base: PhoneMessage[]) => {
+    if (!characterId) return;
+    setTyping(true);
+    try {
+      const { reply, gift } = await callApi(HOLIDAY_TRIGGER);
+      let finalList = await revealReplies(reply || '节日快乐～', base);
+      if (gift) {
+        await delay(600);
+        const giftMsg: PhoneMessage = {
+          id: `pm-${Date.now()}-gift`,
+          role: 'assistant',
+          content: `${GIFT_PREFIX}${gift.id}|${gift.amount}${gift.expiresAt ? `|${gift.expiresAt}` : ''}`,
+          createdAt: new Date(Date.now() + 3000).toISOString(),
+        };
+        finalList = [...finalList, giftMsg];
+        setMessages(finalList);
+        scrollToBottom();
+      }
+      await saveMessages(finalList);
+      void refreshUser();
+    } catch (err) {
+      console.warn('[holiday trigger]', err);
+    } finally {
+      setTyping(false);
+    }
+  };
+
   const sendMessage = async (raw: string, kind: PhoneMessage['kind'] = 'text') => {
     const content = raw.trim();
     if (!content || sending || !characterId) return;
@@ -517,7 +599,7 @@ export default function PhoneChatPage() {
         const giftMsg: PhoneMessage = {
           id: `pm-${Date.now()}-gift`,
           role: 'assistant',
-          content: `${GIFT_PREFIX}${gift.id}|${gift.amount}`,
+          content: `${GIFT_PREFIX}${gift.id}|${gift.amount}${gift.expiresAt ? `|${gift.expiresAt}` : ''}`,
           createdAt: new Date(Date.now() + 3000).toISOString(),
         };
         finalList = [...finalList, giftMsg];
@@ -724,8 +806,12 @@ export default function PhoneChatPage() {
     }
   };
 
-  const claimGift = async (gift: { id: string; amount: number }) => {
+  const claimGift = async (gift: { id: string; amount: number; expiresAt?: string }) => {
     if (claimingId) return;
+    if (gift.expiresAt && Date.now() > Date.parse(gift.expiresAt)) {
+      toast.error('转账已过期作废');
+      return;
+    }
     setClaimingId(gift.id);
     try {
       const res = await fetch('/api/coin-gift/claim', {
@@ -838,6 +924,8 @@ export default function PhoneChatPage() {
             new Date(m.createdAt).getTime() - new Date(prev.createdAt).getTime() > TIME_GAP_MS;
           const transfer = parseTransfer(m.content);
           const gift = parseGift(m.content);
+          const giftCd = gift?.expiresAt ? formatCountdown(gift.expiresAt, Date.now()) : null;
+          const giftExpired = !!giftCd?.expired;
           const receive = parseReceive(m.content);
           const link = parseLink(m.content);
           const file = parseFile(m.content);
@@ -874,30 +962,43 @@ export default function PhoneChatPage() {
 
                   {gift ? (
                     <div className="relative w-[196px]">
-                      <div className="absolute -left-1 top-[18px] z-0 h-2.5 w-2.5 rotate-45 bg-[#f6c79c]" />
-                      <div className="relative z-10 overflow-hidden rounded-[6px] bg-[#f6c79c] px-3 pb-1.5 pt-3">
+                      <div className={`absolute -left-1 top-[18px] z-0 h-2.5 w-2.5 rotate-45 ${giftExpired ? 'bg-gray-400' : 'bg-[#f6c79c]'}`} />
+                      <div className={`relative z-10 overflow-hidden rounded-[6px] px-3 pb-1.5 pt-3 ${giftExpired ? 'bg-gray-400' : 'bg-[#f6c79c]'}`}>
                         <div className="flex items-center gap-2.5">
                           <div className="flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-full border-[2.5px] border-white/85 text-[15px] text-white/85">
                             ¥
                           </div>
                           <div className="min-w-0 flex-1">
-                            <p className="text-[15px] leading-5 text-white">¥{gift.amount}</p>
+                            <p className="text-[15px] leading-5 text-white">
+                              ¥{gift.expiresAt ? Number(gift.amount).toFixed(2) : gift.amount}
+                            </p>
                             <p className="text-[13px] leading-4 text-white/85">角色转账</p>
+                            {giftCd && (
+                              <p className="text-[11px] text-white/70">{giftCd.text}</p>
+                            )}
                           </div>
                         </div>
                         <div className="mt-1.5 flex items-center justify-between">
                           <span className="text-[11px] text-white/60">转账</span>
                           <button
                             type="button"
-                            disabled={claimedIds.includes(gift.id) || claimingId === gift.id}
-                            onClick={() => void claimGift(gift)}
+                            disabled={claimedIds.includes(gift.id) || claimingId === gift.id || giftExpired}
+                            onClick={() => {
+                              if (giftExpired) {
+                                toast.error('转账已过期作废');
+                                return;
+                              }
+                              void claimGift(gift);
+                            }}
                             className="rounded bg-white/85 px-2 py-0.5 text-[11px] font-medium text-[#8a5a2b] disabled:opacity-60"
                           >
                             {claimedIds.includes(gift.id)
                               ? '已领取'
                               : claimingId === gift.id
                                 ? '领取中…'
-                                : '领取'}
+                                : giftExpired
+                                  ? '已过期'
+                                  : '领取'}
                           </button>
                         </div>
                       </div>

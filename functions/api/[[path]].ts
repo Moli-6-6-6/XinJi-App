@@ -575,98 +575,138 @@ async function fetchSharedLink(url: string): Promise<{ ok: boolean; title: strin
   return { ok: false, title: '', text: '' };
 }
 
-// ---------- 角色转账给用户（共鸣币礼物） ----------
-const GIFT_MAX = 120;
-const GIFT_DAILY_MAX = 3;
-const GIFT_COOLDOWN_MS = 5 * 60 * 1000;
+// ---------- 角色转账给用户（共鸣币礼物）：AI 自主触发，后端物理拦截 ----------
+const TRANSFER_MAX = 100;        // 单笔转账金额硬上限
+const TRANSFER_DAILY_MAX = 2;    // 每天主动转账次数硬上限
+// 匹配 [[transfer: 金额, 备注]]，兼容全角冒号/逗号
+const TRANSFER_MARK_RE = /\[\[transfer\s*[:：]\s*([\d.]+)\s*[,，]?\s*([^\]]*)\]\]/g;
+// 节日专属转账：固定金额 / 24h 过期 / 每天 1 次，独立于普通转账额度
+const HOLIDAY_GIFT_AMOUNT = 100;
+const HOLIDAY_GIFT_EXPIRE_MS = 24 * 3600 * 1000;
+const HOLIDAY_DAILY_MAX = 1;
+const HOLIDAY_TRIGGER = '[SYSTEM_TRIGGER: HOLIDAY]';
+// 节日祝福指令：仅后端在命中节日触发时注入，不写进前端 SYSTEM_PROMPT
+const HOLIDAY_BLESSING_RULE = [
+  '【节日专属任务】',
+  '今天是一个特殊的节日，而你是对方聊天最多、最亲近的角色。请用符合你人设的霸道/宠溺口吻，输出 1~2 句走心的节日祝福。',
+  '祝福之后，必须严格输出且只能输出一笔转账标记：[[transfer: 100, 节日专属转账]]。',
+  '只输出祝福正文和这一个转账标记，不要解释、不要加引号、不要输出其他金额或多笔标记。',
+].join('\n');
 
-const GIFT_TRIGGER_WORDS: Array<{ key: string; words: string[] }> = [
-  {
-    key: 'ask',
-    words: ['给钱', '红包', '送我', '礼物', '买给我', '请我', '打钱', '发个红包', '给我点钱', '转我点'],
-  },
-  {
-    key: 'buy',
-    words: ['想买', '想吃', '想喝', '好饿', '饿了', '买不起', '没钱了', '想吃点', '想喝点', '想逛街'],
-  },
-];
-
-function detectGiftTrigger(text: string, isTransfer: boolean): string {
-  if (isTransfer) return 'transfer';
-  const content = String(text || '');
-  if (!content) return '';
-  for (const group of GIFT_TRIGGER_WORDS) {
-    if (group.words.some((w) => content.includes(w))) return group.key;
+/** 统计该用户今天已生成的转账笔数（以 coin_gifts 落库为准） */
+async function countTodayTransfers(env: any, userId: string): Promise<number> {
+  try {
+    const row: any = await env.DB.prepare(
+      'SELECT COUNT(*) AS n FROM coin_gifts WHERE user_id = ?1 AND day = ?2',
+    )
+      .bind(userId, dayKey())
+      .first();
+    return Number(row?.n || 0);
+  } catch {
+    return 0;
   }
-  return '';
 }
 
-/** 金额分布：10~20 占 70%，20~30 占 15%，30~50 占 10%，50~100 占 5% */
-function randomGiftAmount(): number {
-  const r = Math.random();
-  if (r < 0.7) return 10 + Math.floor(Math.random() * 11);
-  if (r < 0.85) return 20 + Math.floor(Math.random() * 11);
-  if (r < 0.95) return 30 + Math.floor(Math.random() * 21);
-  return 50 + Math.floor(Math.random() * 51);
+/** 统计该用户今天已生成的节日专属转账笔数（trigger='holiday'） */
+async function countTodayHolidayGifts(env: any, userId: string): Promise<number> {
+  try {
+    const row: any = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM coin_gifts WHERE user_id = ?1 AND day = ?2 AND trigger = 'holiday'",
+    )
+      .bind(userId, dayKey())
+      .first();
+    return Number(row?.n || 0);
+  } catch {
+    return 0;
+  }
 }
 
-/** 触发判定：返回新建的待领取礼物；不触发返回 null */
-async function maybeCreateCoinGift(
+/** 新建一笔待领取转账（普通 ≤100；节日强制 100），返回 { id, amount }；失败返回 null */
+async function createPendingCoinGift(
   env: any,
   user: any,
   characterId: string,
   characterName: string,
-  userText: string,
-  isTransfer: boolean,
+  amount: number,
+  opts?: { trigger?: string },
 ): Promise<{ id: string; amount: number } | null> {
-  const trigger = detectGiftTrigger(userText, isTransfer);
-  if (!trigger || !characterId) return null;
-
+  const trigger = opts?.trigger || 'ai';
+  const safeAmount =
+    trigger === 'holiday'
+      ? HOLIDAY_GIFT_AMOUNT // 节日转账金额强制覆写为 100
+      : Math.min(Math.max(Math.floor(Number(amount) || 0), 0), TRANSFER_MAX);
+  if (safeAmount <= 0) return null;
   try {
-    const day = dayKey();
-    // 每日上限
-    const cnt: any = await env.DB.prepare(
-      'SELECT COUNT(*) AS n FROM coin_gifts WHERE user_id = ?1 AND day = ?2',
-    )
-      .bind(user.id, day)
-      .first();
-    if (Number(cnt?.n || 0) >= GIFT_DAILY_MAX) return null;
-
-    // 冷却
-    const last: any = await env.DB.prepare(
-      'SELECT created_at FROM coin_gifts WHERE user_id = ?1 ORDER BY created_at DESC LIMIT 1',
-    )
-      .bind(user.id)
-      .first();
-    if (last?.created_at) {
-      const elapsed = Date.now() - Date.parse(String(last.created_at));
-      if (elapsed < GIFT_COOLDOWN_MS) return null;
-    }
-
-    // 只有「从来没给任何角色转过账」的用户，第一次转账才必中
-    let guaranteed = false;
-    if (trigger === 'transfer') {
-      const prevTransfer: any = await env.DB.prepare(
-        "SELECT 1 AS x FROM chat_messages WHERE chat_id LIKE ?1 AND content LIKE '[[transfer]]%' LIMIT 1",
-      )
-        .bind(`${user.id}__%`)
-        .first();
-      guaranteed = !prevTransfer;
-    }
-    const hit = guaranteed ? true : Math.random() < 0.5;
-    if (!hit) return null;
-
-    const amount = randomGiftAmount();
     const id = 'gift_' + randomHex(8);
     await env.DB.prepare(
       'INSERT INTO coin_gifts (id, user_id, character_id, character_name, amount, trigger, guaranteed, status, day, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,\'pending\',?8,?9)',
     )
-      .bind(id, user.id, characterId, characterName || '', amount, trigger, guaranteed ? 1 : 0, day, new Date().toISOString())
+      .bind(id, user.id, characterId, characterName || '', safeAmount, trigger, 0, dayKey(), new Date().toISOString())
       .run();
-    return { id, amount };
+    return { id, amount: safeAmount };
   } catch {
     return null;
   }
+}
+
+/**
+ * 物理拦截 AI 回复里的 [[transfer: 金额, 备注]] 标记：
+ * - 节日触发（opts.holiday）：强制 100、24h 过期、每天 1 次，独立额度；返回 expiresAt 供倒计时
+ * - 普通：今日已满 2 笔 → 全部删除；未满 → 第一笔落库（金额 ≤100），其余删除；返回 giftInfo 供响应头下发
+ */
+async function applyTransferGuard(
+  env: any,
+  user: any,
+  characterId: string,
+  characterName: string,
+  reply: string,
+  opts?: { holiday?: boolean },
+): Promise<{ text: string; gift: { id: string; amount: number; expiresAt?: string } | null }> {
+  const text = String(reply || '');
+  if (!text.includes('[[transfer')) return { text, gift: null };
+  if (!characterId) {
+    // 没有角色上下文时不落库，仅清理标记避免原文泄漏
+    return { text: text.replace(TRANSFER_MARK_RE, '').trim(), gift: null };
+  }
+
+  // 节日专属转账：固定 100、24h 过期、每天 1 次，不占用普通转账额度
+  if (opts?.holiday) {
+    const usedHoliday = await countTodayHolidayGifts(env, user.id);
+    if (usedHoliday >= HOLIDAY_DAILY_MAX) {
+      return { text: text.replace(TRANSFER_MARK_RE, '').trim(), gift: null };
+    }
+    const expiresAt = new Date(Date.now() + HOLIDAY_GIFT_EXPIRE_MS).toISOString();
+    const created = await createPendingCoinGift(
+      env,
+      user,
+      characterId,
+      characterName,
+      HOLIDAY_GIFT_AMOUNT,
+      { trigger: 'holiday' },
+    );
+    const gift = created ? { id: created.id, amount: created.amount, expiresAt } : null;
+    return { text: text.replace(TRANSFER_MARK_RE, '').trim(), gift };
+  }
+
+  const used = await countTodayTransfers(env, user.id);
+  if (used >= TRANSFER_DAILY_MAX) {
+    return { text: text.replace(TRANSFER_MARK_RE, '').trim(), gift: null };
+  }
+
+  let gift: { id: string; amount: number } | null = null;
+  const cleaned = text.replace(TRANSFER_MARK_RE, (_m: string, amtStr: string) => {
+    if (gift) return ''; // 一次回复只发一笔
+    const amt = Math.min(Math.floor(Number(amtStr) || 0), TRANSFER_MAX);
+    if (amt <= 0) return '';
+    gift = { id: '', amount: amt };
+    return '';
+  }).trim();
+
+  if (gift) {
+    const created = await createPendingCoinGift(env, user, characterId, characterName, gift.amount);
+    gift = created;
+  }
+  return { text: cleaned, gift };
 }
 
 async function handleGiftClaim(request: Request, env: any, user: any) {
@@ -683,6 +723,26 @@ async function handleGiftClaim(request: Request, env: any, user: any) {
   if (gift.status === 'claimed') return json({ success: false, message: '已经领取过了' }, 200);
 
   const amount = Number(gift.amount || 0);
+
+  // 节日专属转账：平台赠送，不扣管理员；先校验 24h 过期，再实发福利币 + 可消费余额
+  if (gift.trigger === 'holiday') {
+    const createdMs = Date.parse(gift.created_at) || 0;
+    if (createdMs && Date.now() > createdMs + HOLIDAY_GIFT_EXPIRE_MS) {
+      return json({ success: false, message: '转账已过期作废' }, 200);
+    }
+    await getUserStats(env, user.id); // 确保 user_stats 行存在
+    const balRow: any = await env.DB.prepare('SELECT coins FROM users WHERE id = ?1').bind(user.id).first();
+    const balance = Number(balRow?.coins || 0);
+    await env.DB.prepare('UPDATE user_stats SET welfare_coins = welfare_coins + ?1 WHERE user_id = ?2')
+      .bind(amount, user.id)
+      .run();
+    await env.DB.prepare('UPDATE users SET coins = coins + ?1 WHERE id = ?2').bind(amount, user.id).run();
+    await logCoins(env, user.id, amount, balance + amount, 'holiday_gift', `节日专属转账 · ${gift.character_name || ''}`);
+    await env.DB.prepare("UPDATE coin_gifts SET status = 'claimed', claimed_at = ?1 WHERE id = ?2")
+      .bind(new Date().toISOString(), id)
+      .run();
+    return json({ success: true, amount, coins: balance + amount, characterName: gift.character_name || '' });
+  }
 
   // 从管理员账户扣
   const admin: any = await env.DB.prepare(
@@ -706,6 +766,28 @@ async function handleGiftClaim(request: Request, env: any, user: any) {
     .run();
 
   return json({ success: true, amount, coins: balance + amount, characterName: gift.character_name || '' });
+}
+
+/** 查询当前用户聊天次数（role='user'）最多的角色，用于节日专属转账触发 */
+async function handleFavoriteCharacter(env: any, user: any) {
+  try {
+    const prefix = `${user.id}__`;
+    const row: any = await env.DB.prepare(
+      `SELECT REPLACE(REPLACE(chat_id, ?1, ''), ':phone', '') AS character_id, COUNT(*) AS n
+       FROM chat_messages
+       WHERE role = 'user' AND INSTR(chat_id, ?1) = 1
+       GROUP BY character_id
+       ORDER BY n DESC
+       LIMIT 1`,
+    )
+      .bind(prefix)
+      .first();
+    const characterId = row?.character_id ? String(row.character_id) : '';
+    return json({ characterId: characterId || null });
+  } catch (e) {
+    console.warn('[favorite-character]', e);
+    return json({ characterId: null });
+  }
 }
 
 // ---------- 角色声音档案 + 关系阶段 ----------
@@ -1025,7 +1107,7 @@ function phoneReadableContent(content: string): string {
     .replace(/^\[\[transfer\]\]([^|]*)\|?(.*)$/, (_s: string, amt: string, note: string) =>
       `[转账] ¥${amt}${note ? `（${note}）` : ''}`,
     )
-    .replace(/^\[\[gift\]\][^|]*\|?(\d+)$/, (_s: string, amt: string) => `[转账] ¥${amt}`)
+    .replace(/^\[\[gift\]\][^|]*\|?(\d+)(?:\|.*)?$/, (_s: string, amt: string) => `[转账] ¥${amt}`)
     .replace(/^\[\[receive\]\](\d+)$/, (_s: string, amt: string) => `[收款] ¥${amt}`)
     .replace(/^\[\[link\]\](.*)$/, (_s: string, url: string) => `[链接] ${url}`)
     .replace(/^\[\[file\]\]([^|]*)\|?(.*)$/, (_s: string, fname: string, size: string) =>
@@ -1286,6 +1368,11 @@ async function handleChat(request: Request, env: any, ctx?: any) {
 
   const characterId = String(body?.characterId || '').trim();
 
+  // 节日专属转账触发：前端在节假日进入「最爱角色」聊天时，隐式发送一条 [SYSTEM_TRIGGER: HOLIDAY]
+  const isHolidayTrigger = Array.isArray(messages) && messages.some(
+    (m: any) => m && m.role === 'user' && String(m.content || '').includes(HOLIDAY_TRIGGER),
+  );
+
   const rawMode = String(body?.mode || 'basic');
   const mode: 'basic' | 'super' | 'phone' =
     rawMode === 'phone' ? 'phone' : rawMode === 'super' || rawMode === 'thinking' ? 'super' : 'basic';
@@ -1295,12 +1382,12 @@ async function handleChat(request: Request, env: any, ctx?: any) {
   const used: any = await env.DB.prepare('SELECT count FROM usage_daily WHERE user_id=?1 AND day=?2')
     .bind(user.id, day)
     .first();
-  if (used && Number(used.count) >= limit) {
+  if (!isHolidayTrigger && used && Number(used.count) >= limit) {
     return fail(`今日对话额度已用完（${limit} 条/天），明天再来`, 429);
   }
 
   // 手机模式独立限额：该用户在该角色下，今天（北京时间）用户+AI 消息总数不超过 500 条
-  if (mode === 'phone' && characterId) {
+  if (!isHolidayTrigger && mode === 'phone' && characterId) {
     const phoneUsed = await phoneTodayCount(env, user.id, characterId);
     if (phoneUsed >= PHONE_DAILY_MESSAGE_LIMIT) {
       return json(
@@ -1318,11 +1405,11 @@ async function handleChat(request: Request, env: any, ctx?: any) {
   if (!cfg) return fail('服务端模型未配置，请稍后再试', 500);
   const { base, key, model } = cfg;
 
-  // 余额校验：以服务端 users.coins 为准
-  const cost = mode === 'super' ? COINS_SUPER : mode === 'phone' ? COINS_PHONE : COINS_BASIC;
+  // 余额校验：以服务端 users.coins 为准（节日触发免费）
+  const cost = isHolidayTrigger ? 0 : mode === 'super' ? COINS_SUPER : mode === 'phone' ? COINS_PHONE : COINS_BASIC;
   const balRow: any = await env.DB.prepare('SELECT coins FROM users WHERE id = ?1').bind(user.id).first();
   const balance = Number(balRow?.coins || 0);
-  if (balance < cost) {
+  if (!isHolidayTrigger && balance < cost) {
     return fail(`共鸣币不足（本次需要 ${cost} 币，当前 ${balance} 币），请先充值`, 402);
   }
 
@@ -1371,7 +1458,13 @@ async function handleChat(request: Request, env: any, ctx?: any) {
   const dialogMessages = cleanedMessages
     .filter((m: any) => m.role !== 'system')
     .filter((m: any) => !dialogBoundary || !m.createdAt || m.createdAt >= dialogBoundary)
-    .map((m: any) => ({ role: m.role, content: sanitizeChatText(m.content) }));
+    .map((m: any) => ({
+      role: m.role,
+      content:
+        isHolidayTrigger && String(m.content || '').includes(HOLIDAY_TRIGGER)
+          ? ''
+          : sanitizeChatText(m.content),
+    }));
 
   // 深层记忆回溯：只在命中时插入一条 system message，未命中时数组结构与原来完全一致
   let memorySystem = '';
@@ -1477,6 +1570,16 @@ async function handleChat(request: Request, env: any, ctx?: any) {
     ];
   }
 
+  // 角色主动转账规则：让模型根据语境自主判断是否发转账，输出 [[transfer: 金额, 备注]] 标记
+  const TRANSFER_RULES = [
+    '【主动转账规则】',
+    '1. 触发：请你根据当前语境自主判断，如果用户在撒娇、疯狂暗示、遇到困难受委屈、提到特殊的节日，或者剧情氛围到了你需要宠溺/安抚对方时，请主动给对方发微信转账或红包。',
+    '2. 格式：必须且只能使用特殊标记 [[transfer: 金额, 备注]] 来发送，例如：[[transfer: 52, 拿去喝杯奶茶]]。',
+    '3. 限制：单次转账金额绝对不能超过 100。同时每天最多只能主动转账 2 次，如果今天已经转过了，请用语言哄对方，绝对不要再发转账标记。',
+  ].join('\n');
+  trimmed.push({ role: 'system', content: TRANSFER_RULES });
+  if (isHolidayTrigger) trimmed.push({ role: 'system', content: HOLIDAY_BLESSING_RULE });
+
   // 手机聊天：风格要求已统一放在上面的【手机模式规则】里，这里不再重复追加，避免提示词冗余
 
   const genParams = resolveGenParams(body);
@@ -1503,31 +1606,35 @@ async function handleChat(request: Request, env: any, ctx?: any) {
   if (upstream.ok) {
     const coins = mode === 'super' ? COINS_SUPER : mode === 'phone' ? COINS_PHONE : COINS_BASIC;
     try {
-      await env.DB.prepare('UPDATE users SET coins = coins - ?1 WHERE id = ?2').bind(cost, user.id).run();
-      const charName = String(body?.characterName || '').slice(0, 40);
-      await logCoins(
-        env,
-        user.id,
-        -cost,
-        balance - cost,
-        'chat',
-        `${mode === 'super' ? '超级模式' : mode === 'phone' ? '手机模式' : '普通模式'}对话${charName ? ` · ${charName}` : ''}`,
-      );
+      if (!isHolidayTrigger) {
+        await env.DB.prepare('UPDATE users SET coins = coins - ?1 WHERE id = ?2').bind(cost, user.id).run();
+        const charName = String(body?.characterName || '').slice(0, 40);
+        await logCoins(
+          env,
+          user.id,
+          -cost,
+          balance - cost,
+          'chat',
+          `${mode === 'super' ? '超级模式' : mode === 'phone' ? '手机模式' : '普通模式'}对话${charName ? ` · ${charName}` : ''}`,
+        );
+      }
     } catch {
       /* 扣费失败不影响本次回复 */
     }
     try {
-      await env.DB.prepare(
-        `INSERT INTO usage_daily (user_id, day, count, basic_count, super_count, coins)
-         VALUES (?1,?2,1,?3,?4,?5)
-         ON CONFLICT(user_id, day) DO UPDATE SET
-           count = count + 1,
-           basic_count = basic_count + excluded.basic_count,
-           super_count = super_count + excluded.super_count,
-           coins = coins + excluded.coins`,
-      )
-        .bind(user.id, day, mode === 'basic' ? 1 : 0, mode === 'super' ? 1 : 0, coins)
-        .run();
+      if (!isHolidayTrigger) {
+        await env.DB.prepare(
+          `INSERT INTO usage_daily (user_id, day, count, basic_count, super_count, coins)
+           VALUES (?1,?2,1,?3,?4,?5)
+           ON CONFLICT(user_id, day) DO UPDATE SET
+             count = count + 1,
+             basic_count = basic_count + excluded.basic_count,
+             super_count = super_count + excluded.super_count,
+             coins = coins + excluded.coins`,
+        )
+          .bind(user.id, day, mode === 'basic' ? 1 : 0, mode === 'super' ? 1 : 0, coins)
+          .run();
+      }
     } catch {
       /* 统计表异常不能影响用户拿到回复 */
     }
@@ -1547,62 +1654,71 @@ async function handleChat(request: Request, env: any, ctx?: any) {
     return json({ ok: false, message }, status);
   }
 
-  const reader = upstream.body!.getReader();
-
-  // 角色转账：命中触发场景时，创建一个待领取的礼物（领取时才真正扣管理员账户）
-  let giftInfo: { id: string; amount: number } | null = null;
+  // 先把上游 SSE 完整读下来，才能对转账标记做物理拦截（标记可能跨 chunk）
+  const upstreamDecoder = new TextDecoder('utf-8');
+  let rawBuffer = '';
+  let fullReply = '';
+  let finishLogged = false;
   try {
-    const lastUserMessage =
-      [...dialogMessages].reverse().find((m: any) => m.role === 'user')?.content || '';
-    const isTransferMsg = /转账|\[\[transfer\]\]/.test(lastUserMessage);
-    giftInfo = await maybeCreateCoinGift(
+    const reader = upstream.body!.getReader();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      rawBuffer += upstreamDecoder.decode(value, { stream: true });
+      const lines = rawBuffer.split('\n');
+      rawBuffer = lines.pop() || '';
+      for (const line of lines) {
+        const t = line.trim();
+        if (!t.startsWith('data:')) continue;
+        const payload = t.slice(5).trim();
+        if (!payload || payload === '[DONE]') continue;
+        try {
+          const json = JSON.parse(payload);
+          const delta = json?.choices?.[0]?.delta?.content;
+          if (typeof delta === 'string') fullReply += delta;
+          if (!finishLogged) {
+            const fr = json?.choices?.[0]?.finish_reason;
+            if (fr) {
+              finishLogged = true;
+              console.log('[chat upstream finish_reason]', fr);
+            }
+          }
+        } catch {
+          /* 忽略非 JSON 的 SSE 数据 */
+        }
+      }
+    }
+    rawBuffer += upstreamDecoder.decode();
+  } catch {
+    /* 上游读取异常时 fullReply 可能为空，走兜底 */
+  }
+
+  // 转账物理拦截：满 2 笔删标记、未满则落库并把金额截断到 ≤100
+  let giftInfo: { id: string; amount: number; expiresAt?: string } | null = null;
+  try {
+    const guarded = await applyTransferGuard(
       env,
       user,
       characterId,
       String(body?.characterName || ''),
-      lastUserMessage,
-      isTransferMsg,
+      fullReply,
+      { holiday: isHolidayTrigger },
     );
+    fullReply = guarded.text;
+    giftInfo = guarded.gift;
   } catch {
     giftInfo = null;
   }
 
-  // 调试：从 SSE 数据流中探测 finish_reason，便于确认是否仍被 max_tokens 截断
-  const finishProbeDecoder = new TextDecoder('utf-8');
-  let finishProbe = '';
-  let finishLogged = false;
+  // 把处理后的整段回复重新封装成 SSE 下发；前端仍按字符做打字机渲染
+  const sseChunk = `data: ${JSON.stringify({ choices: [{ delta: { content: fullReply } }] })}\n\n`;
   const stream = new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      try {
-        const { done, value } = await reader.read();
-        if (done) {
-          controller.close();
-          reader.releaseLock();
-          return;
-        }
-        if (!finishLogged && value) {
-          try {
-            finishProbe += finishProbeDecoder.decode(value, { stream: true });
-            const matched = finishProbe.match(/"finish_reason"\s*:\s*"([^"]+)"/);
-            if (matched) {
-              finishLogged = true;
-              console.log('[chat upstream finish_reason]', matched[1]);
-            } else if (finishProbe.length > 600) {
-              finishProbe = finishProbe.slice(-600);
-            }
-          } catch {
-            /* 调试日志异常不影响转发 */
-          }
-        }
-        controller.enqueue(value);
-      } catch (error) {
-        controller.error(error);
-        reader.releaseLock();
-      }
-    },
-    async cancel(reason) {
-      await reader.cancel(reason);
-      reader.releaseLock();
+    start(controller) {
+      const enc = new TextEncoder();
+      controller.enqueue(enc.encode(sseChunk));
+      controller.enqueue(enc.encode('data: [DONE]\n\n'));
+      controller.close();
     },
   });
 
@@ -1612,7 +1728,13 @@ async function handleChat(request: Request, env: any, ctx?: any) {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-cache, no-store',
       'X-Coins-Balance': String(balance - cost),
-      ...(giftInfo ? { 'X-Coin-Gift': `${giftInfo.id}:${giftInfo.amount}` } : {}),
+      ...(giftInfo
+        ? {
+            'X-Coin-Gift': giftInfo.expiresAt
+              ? `${giftInfo.id}:${giftInfo.amount}:${giftInfo.expiresAt}`
+              : `${giftInfo.id}:${giftInfo.amount}`,
+          }
+        : {}),
     },
   });
 
@@ -3025,6 +3147,12 @@ async function handleChatSync(request: Request, env: any, user: any, characterId
     if (!id || !content) continue;
     const role = m?.role === 'assistant' ? 'assistant' : 'user';
     const createdAt = String(m?.createdAt || now);
+    // 节日转账卡片：[[gift]]id|amount|expiresAt，把过期时间落到 expires_at 列
+    let expiresAt: string | null = null;
+    if (content.startsWith('[[gift]]')) {
+      const giftParts = content.slice(8).split('|');
+      if (giftParts[2]) expiresAt = giftParts[2];
+    }
     // 已压缩进摘要的旧对话不重复插入
     if (summarizedBefore && createdAt <= summarizedBefore) continue;
     // 已导出的旧对话也不再回传
@@ -3032,8 +3160,8 @@ async function handleChatSync(request: Request, env: any, user: any, characterId
     if (!existMap.has(id)) {
       stmts.push(
         env.DB.prepare(
-          'INSERT OR IGNORE INTO chat_messages (id, chat_id, role, content, created_at) VALUES (?1,?2,?3,?4,?5)',
-        ).bind(id, chatId, role, content, createdAt),
+          'INSERT OR IGNORE INTO chat_messages (id, chat_id, role, content, created_at, expires_at) VALUES (?1,?2,?3,?4,?5,?6)',
+        ).bind(id, chatId, role, content, createdAt, expiresAt),
       );
     } else if (existMap.get(id) !== content) {
       stmts.push(env.DB.prepare('UPDATE chat_messages SET content = ?1 WHERE id = ?2').bind(content, id));
@@ -3052,7 +3180,7 @@ function readableForExport(content: string): string {
     .replace(/^\[\[transfer\]\]([^|]*)\|?(.*)$/, (_s: string, amt: string, note: string) =>
       `[转账] ¥${amt}${note ? `（${note}）` : ''}`,
     )
-    .replace(/^\[\[gift\]\][^|]*\|?(\d+)$/, (_s: string, amt: string) => `[转账] ¥${amt}`)
+    .replace(/^\[\[gift\]\][^|]*\|?(\d+)(?:\|.*)?$/, (_s: string, amt: string) => `[转账] ¥${amt}`)
     .replace(/^\[\[receive\]\](\d+)$/, (_s: string, amt: string) => `[收款] ¥${amt}`)
     .replace(/^\[\[file\]\]([^|]*)\|?(.*)$/, (_s: string, fname: string, extra: string) =>
       `[文件] ${fname}${extra ? ` (${extra})` : ''}`,
@@ -3450,8 +3578,14 @@ async function handleAdminOrders(env: any, url: URL) {
   const status = url.searchParams.get('status') || 'pending';
   const kw = (url.searchParams.get('keyword') || '').trim();
   let sql = 'SELECT o.*, COALESCE(u.nickname, o.nickname) AS nickname FROM orders o LEFT JOIN users u ON u.id = o.user_id';
-  if (status === 'pending' || status === 'paid' || status === 'rejected') {
+  if (status === 'pending') {
+    // 只显示用户已经确认付款并提交审核的订单；只点「立即充值」的草稿不进后台
+    sql += " WHERE o.status = 'pending' AND o.submitted_at IS NOT NULL";
+  } else if (status === 'paid' || status === 'rejected') {
     sql += ` WHERE o.status = '${status}'`;
+  } else {
+    // 「全部记录」同样隐藏未提交的 pending 草稿
+    sql += " WHERE NOT (o.status = 'pending' AND o.submitted_at IS NULL)";
   }
   sql += ' ORDER BY o.created_at DESC LIMIT 300';
 
@@ -4808,6 +4942,11 @@ export const onRequest = async (ctx: any): Promise<Response> => {
 
     if (path === '/phone/proactive' && method === 'POST') return await handlePhoneProactive(request, env);
     if (path === '/chat' && method === 'POST') return await handleChat(request, env, ctx);
+    if (path === '/user/favorite-character' && method === 'GET') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handleFavoriteCharacter(env, user);
+    }
 
     if (path === '/upload' && method === 'POST') {
       const user = await getSessionUser(env, request);
