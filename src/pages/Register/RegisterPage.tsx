@@ -180,20 +180,25 @@ export default function RegisterPage() {
             className="w-full rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm text-gray-900 outline-none transition placeholder:text-gray-400 focus:border-red-400 focus:ring-4 focus:ring-red-100"
           />
 
-          <div className="flex gap-2">
-            <input
-              type="text"
-              value={emailLocal}
-              onChange={(event) => setEmailLocal(event.target.value.trim())}
-              placeholder="邮箱账号（只填 @ 前面的部分）"
-              autoComplete="email"
-              className="min-w-0 flex-1 rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm text-gray-900 outline-none transition placeholder:text-gray-400 focus:border-red-400 focus:ring-4 focus:ring-red-100"
-            />
-            <EmailSuffixSelect
-              value={emailSuffix}
-              onChange={setEmailSuffix}
-              className="w-[130px] shrink-0 py-3"
-            />
+          <div>
+            <div className="flex items-start gap-2">
+              <input
+                type="text"
+                value={emailLocal}
+                onChange={(event) => setEmailLocal(event.target.value.trim())}
+                placeholder="邮箱账号（@ 前）"
+                autoComplete="email"
+                className="min-w-0 flex-1 rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm text-gray-900 outline-none transition placeholder:text-gray-400 focus:border-red-400 focus:ring-4 focus:ring-red-100"
+              />
+              <div className="w-[130px] shrink-0">
+                <EmailSuffixSelect
+                  value={emailSuffix}
+                  onChange={setEmailSuffix}
+                  className="h-[46px]"
+                />
+                <p className="mt-1 text-center text-[10px] leading-none text-gray-400">点击选择更多邮箱</p>
+              </div>
+            </div>
           </div>
 
           <div className="flex gap-2">

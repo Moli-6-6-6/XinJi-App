@@ -1,6 +1,6 @@
 /**
  * 本地 API 配置存储
- * 普通模式（basic）与超级模式（super）各自维护一套配置和「当前使用中」的配置
+ * 短文模式（basic）与长文模式（super）各自维护一套配置和「当前使用中」的配置
  */
 
 export type ApiMode = 'basic' | 'super' | 'phone';
@@ -13,7 +13,7 @@ export interface ApiConfig {
   model: string;
   temperature: string;
   maxTokens: string;
-  /** 所属模式：basic=普通模式，super=超级模式 */
+  /** 所属模式：basic=短文模式，super=长文模式 */
   mode: ApiMode;
 }
 
@@ -73,7 +73,7 @@ export function getCurrentApiId(mode: ApiMode = 'basic'): string | null {
   try {
     const scoped = localStorage.getItem(MODE_KEY[mode]);
     if (scoped) return scoped;
-    // 兼容旧版本：以前只有一个全局 active_api_id，归给普通模式
+    // 兼容旧版本：以前只有一个全局 active_api_id，归给短文模式
     if (mode === 'basic') return localStorage.getItem(LEGACY_CURRENT_KEY);
     return null;
   } catch {

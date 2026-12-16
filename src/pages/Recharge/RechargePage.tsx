@@ -23,9 +23,12 @@ const TIERS: Tier[] = [
 interface OrderInfo {
   id: string;
   amountFen: number;
+  payAmount: number;
+  payChannel?: 'wechat' | 'alipay' | null;
   coins: number;
-  status: 'pending' | 'paid' | 'rejected';
+  status: 'pending' | 'paid' | 'expired' | 'manual_review' | 'rejected' | 'revoked';
   createdAt: string;
+  expiresAt?: string | null;
   remark?: string;
 }
 
@@ -58,6 +61,7 @@ const RechargePage: React.FC = () => {
   const [myOrders, setMyOrders] = useState<MyOrder[]>([]);
   const [ordersLoaded, setOrdersLoaded] = useState(false);
   const [paidDone, setPaidDone] = useState(false);
+  const [clock, setClock] = useState(Date.now());
 
   const balance = Number(user?.coins || 0);
   const hasPaid = useMemo(() => myOrders.some((o) => o.status === 'paid'), [myOrders]);
@@ -90,75 +94,95 @@ const RechargePage: React.FC = () => {
     void loadOrders();
   }, [loadOrders]);
 
-  // 轮询订单状态：管理员确认后自动到账
+  // 页面可见时每 2.5 秒查询一次，自动到账或人工确认后都会刷新余额。
   useEffect(() => {
-    if (!order || !order.id || order.status !== 'pending' || paidDone) return;
-    const timer = window.setInterval(async () => {
+    if (!order?.id || !['pending', 'manual_review'].includes(order.status) || paidDone) return;
+    let stopped = false;
+    const check = async () => {
+      if (stopped || document.visibilityState !== 'visible') return;
       try {
-        const res = await fetch(`/api/orders/${encodeURIComponent(order.id)}`, {
+        const res = await fetch(`/api/pay/status?orderId=${encodeURIComponent(order.id)}`, {
           credentials: 'same-origin',
         });
         if (!res.ok) return;
         const data = await res.json();
         const next = data.order as OrderInfo;
+        if (!next || stopped) return;
         if (next.status === 'paid') {
           setPaidDone(true);
           setOrder(next);
           await refreshUser();
           await loadOrders();
           toast.success(`充值成功，已到账 ${next.coins} 共鸣币`);
-        } else if (next.status === 'rejected') {
+        } else if (next.status !== order.status) {
           setOrder(next);
-          toast.error('订单已被驳回，如有疑问请联系管理员');
+          if (next.status === 'manual_review') setSubmitted(true);
+          if (next.status === 'expired') toast.info('订单已过期；如已付款，请提交人工审核');
+          if (next.status === 'rejected') toast.error('订单已被驳回，如有疑问请联系管理员');
         }
       } catch {
         /* ignore */
       }
-    }, 4000);
-    return () => window.clearInterval(timer);
-  }, [order, paidDone, refreshUser, loadOrders]);
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') void check();
+    };
+    const timer = window.setInterval(() => void check(), 2500);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    void check();
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [order?.id, order?.status, paidDone, refreshUser, loadOrders]);
 
-  // 点「立即充值」只生成本地草稿、弹出收款码，不落库；用户点「我已付款」后才创建订单。
-  const handleCreate = (tier: Tier) => {
+  useEffect(() => {
+    if (!order?.expiresAt || order.status !== 'pending') return;
+    const timer = window.setInterval(() => setClock(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [order?.id, order?.expiresAt, order?.status]);
+
+  const handleCreate = async (tier: Tier) => {
     if (creating) return;
     setCreating(true);
     setPaidDone(false);
     setSubmitted(false);
-    const coins = tier.base + (showFirst ? tier.bonus : 0);
-    setOrder({
-      id: '',
-      amountFen: tier.yuan * 100,
-      coins,
-      status: 'pending',
-      createdAt: new Date().toISOString(),
-    });
-    setCreating(false);
-  };
-
-  const handleSubmitted = async () => {
-    if (!order || submitting) return;
-    setSubmitting(true);
+    setClock(Date.now());
     try {
-      // 先创建订单（这一步才落库），再提交给管理员审核
-      const createRes = await fetch('/api/orders', {
+      const res = await fetch('/api/orders', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
-        body: JSON.stringify({ amountFen: order.amountFen }),
+        body: JSON.stringify({ amountFen: tier.yuan * 100 }),
       });
-      const createData = await createRes.json().catch(() => ({}));
-      if (!createRes.ok) throw new Error(createData?.message || '创建订单失败');
-      const created = createData.order as OrderInfo;
-      const subRes = await fetch(`/api/orders/${encodeURIComponent(created.id)}/submit`, {
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.message || '创建订单失败');
+      setOrder(data.order as OrderInfo);
+      if (data.wxQr) setWxQr(String(data.wxQr));
+      if (data.zfbQr) setZfbQr(String(data.zfbQr));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '创建订单失败，请重试');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleSubmitted = async () => {
+    if (!order?.id || submitting || submitted) return;
+    setSubmitting(true);
+    try {
+      const res = await fetch(`/api/orders/${encodeURIComponent(order.id)}/submit`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
         body: JSON.stringify({}),
       });
-      if (!subRes.ok) throw new Error('提交失败');
-      setOrder(created);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.message || '提交失败');
+      setOrder({ ...order, status: 'manual_review' });
       setSubmitted(true);
-      toast.success('已提交，等待管理员确认（通常几分钟内）');
+      toast.success('已提交人工审核，请等待管理员确认');
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '提交失败，请重试');
     } finally {
@@ -178,9 +202,13 @@ const RechargePage: React.FC = () => {
 
   const currentQr = payTab === 'wx' ? wxQr : zfbQr;
   const paidAmount = useMemo(
-    () => (order ? (order.amountFen / 100).toFixed(2) : '0.00'),
+    () => (order ? ((order.payAmount || order.amountFen) / 100).toFixed(2) : '0.00'),
     [order],
   );
+  const remainingSeconds = order?.expiresAt
+    ? Math.max(0, Math.ceil((new Date(order.expiresAt).getTime() - clock) / 1000))
+    : 0;
+  const countdownText = `${String(Math.floor(remainingSeconds / 60)).padStart(2, '0')}:${String(remainingSeconds % 60).padStart(2, '0')}`;
 
   return (
     <div className="h-full overflow-y-auto bg-white pb-10 dark:bg-gray-900">
@@ -205,7 +233,7 @@ const RechargePage: React.FC = () => {
             新用户注册赠送 100 币
           </p>
           <p className="mt-3 text-[11px] leading-relaxed text-gray-700 dark:text-gray-300">
-            1 元 = {COINS_PER_YUAN} 共鸣币 · 普通模式 2 币/次 · 超级模式 3 币/次
+            1 元 = {COINS_PER_YUAN} 共鸣币 · 短文模式 2 币/次 · 长文模式 3 币/次
           </p>
           <button
             onClick={() => navigate('/welfare')}
@@ -278,7 +306,7 @@ const RechargePage: React.FC = () => {
               <li key={o.id} className="flex items-center justify-between border-b border-gray-50 py-3 dark:border-white/5">
                 <div className="min-w-0">
                   <p className="truncate text-sm text-gray-800 dark:text-gray-100">
-                    充值 {(o.amountFen / 100).toFixed(2)} 元 · {o.coins.toLocaleString()} 币
+                    实付 {((o.payAmount || o.amountFen) / 100).toFixed(2)} 元 · {o.coins.toLocaleString()} 币
                   </p>
                   <p className="mt-0.5 text-[11px] text-gray-400">{formatDateTime(o.createdAt)}</p>
                 </div>
@@ -286,12 +314,22 @@ const RechargePage: React.FC = () => {
                   className={`shrink-0 text-xs font-medium ${
                     o.status === 'paid'
                       ? 'text-emerald-500'
-                      : o.status === 'rejected'
+                      : o.status === 'rejected' || o.status === 'revoked' || o.status === 'expired'
                         ? 'text-gray-400'
                         : 'text-amber-500'
                   }`}
                 >
-                  {o.status === 'paid' ? '已到账' : o.status === 'rejected' ? '已驳回' : '待确认'}
+                  {o.status === 'paid'
+                    ? '已到账'
+                    : o.status === 'rejected'
+                      ? '已驳回'
+                      : o.status === 'revoked'
+                        ? '已撤销'
+                        : o.status === 'expired'
+                          ? '已过期'
+                          : o.status === 'manual_review'
+                            ? '待人工审核'
+                            : '待支付'}
                 </span>
               </li>
             ))}
@@ -307,7 +345,17 @@ const RechargePage: React.FC = () => {
           >
             <div className="mb-3 flex items-center justify-between">
               <h3 className="text-sm font-bold text-gray-900 dark:text-gray-100">
-                {order.status === 'paid' ? '充值成功' : order.status === 'rejected' ? '订单已驳回' : '扫码支付'}
+                {order.status === 'paid'
+                  ? '充值成功'
+                  : order.status === 'rejected'
+                    ? '订单已驳回'
+                    : order.status === 'revoked'
+                      ? '订单已撤销'
+                      : order.status === 'expired'
+                        ? '订单已过期'
+                        : order.status === 'manual_review'
+                          ? '等待人工审核'
+                          : '扫码支付'}
               </h3>
               <button onClick={() => setOrder(null)} className="p-1 text-gray-400" aria-label="关闭">
                 <X className="h-5 w-5" />
@@ -321,6 +369,20 @@ const RechargePage: React.FC = () => {
               </div>
             ) : order.status === 'rejected' ? (
               <p className="py-6 text-center text-xs text-gray-400">管理员驳回了这笔订单，如有疑问请联系客服</p>
+            ) : order.status === 'revoked' ? (
+              <p className="py-6 text-center text-xs text-gray-400">管理员撤销了这笔充值订单，如有疑问请联系客服</p>
+            ) : order.status === 'expired' ? (
+              <div className="py-4 text-center">
+                <p className="text-sm text-gray-600 dark:text-gray-300">订单已过期，未付款请关闭后重新选择套餐</p>
+                <p className="mt-2 text-xs leading-5 text-gray-400">如果已经支付 ¥{paidAmount}，请提交人工审核，不要重复付款</p>
+                <button
+                  onClick={handleSubmitted}
+                  disabled={submitting || submitted}
+                  className="mt-4 w-full rounded-full bg-rose-500 py-3 text-sm font-semibold text-white disabled:opacity-60"
+                >
+                  {submitted ? '已提交，等待管理员确认' : submitting ? '提交中…' : '我已支付，提交人工审核'}
+                </button>
+              </div>
             ) : (
               <>
                 <div className="flex items-end justify-between">
@@ -334,11 +396,18 @@ const RechargePage: React.FC = () => {
                   </div>
                 </div>
 
+                <div className="mt-3 rounded-xl bg-red-50 px-3 py-2.5 text-center dark:bg-red-500/10">
+                  <p className="text-xs font-bold leading-5 text-red-500">请务必支付精确金额 ¥{paidAmount}，多付/少付无法自动到账</p>
+                  {order.status === 'pending' && (
+                    <p className="mt-1 text-[11px] text-red-400">支付剩余时间 {countdownText}</p>
+                  )}
+                </div>
+
                 <div className="mt-3 flex items-center justify-between rounded-xl bg-gray-50 px-3 py-2 dark:bg-gray-900">
                   <span className="text-[11px] text-gray-500">订单号</span>
                   <button onClick={copyOrderId} className="flex items-center gap-1 text-[11px] text-gray-700 dark:text-gray-300">
-                    {order.id || '提交后生成'}
-                    {order.id ? <Copy className="h-3 w-3" /> : null}
+                    {order.id}
+                    <Copy className="h-3 w-3" />
                   </button>
                 </div>
 
@@ -368,17 +437,15 @@ const RechargePage: React.FC = () => {
                 </div>
 
                 <p className="mt-2 text-center text-[11px] leading-5 text-gray-400">
-                  请扫码支付 <span className="font-semibold text-red-500">¥{paidAmount}</span>，付款后点下方按钮
-                  <br />
-                  管理员确认后自动到账，通常几分钟内，夜间可能延迟到次日
+                  支付成功后系统自动识别并到账；长时间未到账时，可提交人工审核
                 </p>
 
                 <button
                   onClick={handleSubmitted}
-                  disabled={submitting || submitted}
+                  disabled={submitting || submitted || order.status === 'manual_review'}
                   className="mt-3 w-full rounded-full bg-rose-500 py-3 text-sm font-semibold text-white disabled:opacity-60"
                 >
-                  {submitted ? '已提交，等待管理员确认' : submitting ? '提交中…' : '我已付款，通知管理员'}
+                  {submitted || order.status === 'manual_review' ? '已提交，等待管理员确认' : submitting ? '提交中…' : '我已支付，提交人工审核'}
                 </button>
                 <p className="mt-2 text-center text-[11px] text-gray-400">页面会自动检测到账，不用手动刷新</p>
               </>

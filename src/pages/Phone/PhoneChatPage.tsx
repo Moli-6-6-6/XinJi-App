@@ -180,7 +180,17 @@ export default function PhoneChatPage() {
     const vv = window.visualViewport;
     if (!vv) return;
     const onResize = () => {
-      setKbHeight(Math.max(0, window.innerHeight - vv.height - vv.offsetTop));
+      const next = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+      setKbHeight(next);
+      if (next > 0) {
+        // 键盘弹起后重新贴底，否则最后一条消息会被键盘挡住
+        [120, 320].forEach((ms) =>
+          window.setTimeout(() => {
+            const el = listRef.current;
+            if (el) el.scrollTop = el.scrollHeight;
+          }, ms),
+        );
+      }
     };
     vv.addEventListener('resize', onResize);
     vv.addEventListener('scroll', onResize);
@@ -348,12 +358,12 @@ export default function PhoneChatPage() {
       character?.personality ? `性格：${character.personality}` : '',
       character?.appearance ? `外貌：${character.appearance}` : '',
       character?.background ? `背景：${character.background}` : '',
-      '真实微信感：字数保持 10~40 字，分 1~3 条发送。',
-      '情绪颗粒度：像真人发微信一样，高兴多发表情，生气只回“哦”。绝对不准发长篇大论。',
-      `【全模式通用“反 AI 味”与“反木头人”铁律】
-1. 【生活化关心】：角色要有真实的生活状态，关心用户必须符合人设（如霸总的命令式关心，或温柔的哄劝），绝对不说“我理解你的感受”这类废话。
-2. 【拒绝木头人】：如果用户提出分手、要离开、或遭遇危险，立刻放弃所有“隐忍、高冷、傲娇”的设定！必须展现出强烈的情绪爆发（愤怒、恐慌、发疯挽留），绝对禁止无动于衷干看着。
-3. 【去 AI 味】：禁止在结尾使用总结性废话（如“我会一直陪着你”）；禁止替用户脑补心理活动；禁止过度使用“眸光暗了暗”、“喉结滚动”等烂俗网文梗。`,
+      '真实微信感：像真人发微信，别写成长篇小作文。',
+      '语气词按人物习惯自然出现，固定 1~2 个口头禅即可，不要每句都带；别端着、别僵硬。',
+      `【像活人】
+1. 【微信感】：允许停顿、抢话；长短随内容自然变化，别像客服。
+2. 【具体关心】：关心要落到具体事：吃了没、睡没睡、疼不疼；不讲大道理。
+3. 【情绪落点】：情绪用短句表达，不用总结句收尾；不要替用户脑补。`,
     ]
       .filter(Boolean)
       .join('\n');
@@ -371,12 +381,12 @@ export default function PhoneChatPage() {
         characterId,
         characterName: character?.name || '',
         temperature: 1.0,
-        max_tokens: 256,
+        max_tokens: 320,
         messages: [
           { role: 'system', content: buildPersona() },
           {
             role: 'user',
-            content: `${text}\n\n（写作要求，不必回应这一行：这次回 2~3 条短消息，用 || 分隔，总字数 50~80 字。）`,
+            content: text,
           },
         ],
       }),
@@ -440,7 +450,7 @@ export default function PhoneChatPage() {
       .split(/\|\||\r?\n+/)
       .map((s) => s.trim())
       .filter(Boolean)
-      .slice(0, 4);
+      .slice(0, 5);
     if (parts.length === 0) throw new Error('没有收到回复');
 
     let acc = base;
@@ -1594,7 +1604,7 @@ export default function PhoneChatPage() {
               {claimInfo.characterName} 给你转了 {claimInfo.amount} 共鸣币
             </h3>
             <p className="mt-2 text-xs leading-5 text-gray-500">
-              共鸣币是心迹共鸣里的通用货币，可用于和角色对话（普通模式 2 币/条，手机模式 1 币/条）。
+              共鸣币是心迹共鸣里的通用货币，可用于和角色对话（短文模式 2 币/条，手机模式 1 币/条）。
             </p>
             <button
               type="button"

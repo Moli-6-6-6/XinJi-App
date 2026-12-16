@@ -95,6 +95,7 @@ export interface UserInfo {
   coins: number;
   status: UserStatus;
   createdAt: string;
+  lastSeenAt?: number;
   remark?: string;
 }
 
@@ -137,13 +138,14 @@ export interface RechargeRecord {
   [key: string]: unknown;
 }
 
-export type RechargeStatus = 'pending' | 'success' | 'failed' | 'confirmed' | 'rejected';
+export type RechargeStatus = 'pending' | 'success' | 'failed' | 'confirmed' | 'rejected' | 'revoked';
 export const RECHARGE_STATUS_LABELS: Record<RechargeStatus, string> = {
   pending: '处理中',
   success: '成功',
   failed: '失败',
   confirmed: '已确认',
   rejected: '已拒绝',
+  revoked: '已撤销',
 };
 
 export interface ConsumptionRecord {

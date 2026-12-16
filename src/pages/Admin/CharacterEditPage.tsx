@@ -71,7 +71,6 @@ const CharacterEditPage = () => {
 
   // 说话方式（结构化，下拉选择）
   const [voiceTone, setVoiceTone] = useState('克制');
-  const [voiceCatch, setVoiceCatch] = useState('嗯、说');
   const [voiceDirty, setVoiceDirty] = useState(1);
   const [voiceExplicit, setVoiceExplicit] = useState(1);
   const [voiceInit, setVoiceInit] = useState<'low' | 'mid' | 'high'>('mid');
@@ -162,7 +161,6 @@ const CharacterEditPage = () => {
         const v: any = typeof (c as any).voice === 'string' ? JSON.parse((c as any).voice) : (c as any).voice;
         if (v) {
           if (v.tone) setVoiceTone(String(v.tone));
-          if (Array.isArray(v.catchphrases) && v.catchphrases.length) setVoiceCatch(v.catchphrases.join('、'));
           if (typeof v.dirtyBase === 'number') setVoiceDirty(v.dirtyBase);
           if (typeof v.explicitBase === 'number') setVoiceExplicit(v.explicitBase);
           if (v.initiative === 'low' || v.initiative === 'mid' || v.initiative === 'high') setVoiceInit(v.initiative);
@@ -287,11 +285,6 @@ const CharacterEditPage = () => {
           credentials: 'same-origin',
           body: JSON.stringify({
             tone: voiceTone,
-            catchphrases: voiceCatch
-              .split(/[、,，\s]+/)
-              .map((x) => x.trim())
-              .filter(Boolean)
-              .slice(0, 5),
             dirtyBase: voiceDirty,
             explicitBase: voiceExplicit,
             initiative: voiceInit,
@@ -495,19 +488,6 @@ const CharacterEditPage = () => {
               </div>
 
               <div>
-                <label className="mb-1 block text-[13px] font-medium text-gray-700">口头禅</label>
-                <input
-                  value={voiceCatch}
-                  onChange={(e) => setVoiceCatch(e.target.value)}
-                  onFocus={stopEditEvent}
-                  onInput={stopEditEvent}
-                  placeholder="嗯、说、行"
-                  className="w-full rounded-xl bg-[#f5f6f7] px-3 py-2.5 text-[15px] text-gray-900 placeholder:text-gray-300 focus:outline-none"
-                />
-                <p className="mt-1 text-[12px] text-gray-400">他常挂嘴边的词，用顿号分开，最多 5 个</p>
-              </div>
-
-              <div>
                 <label className="mb-1 block text-[13px] font-medium text-gray-700">粗口程度</label>
                 <select
                   value={voiceDirty}
@@ -532,9 +512,9 @@ const CharacterEditPage = () => {
                   <option value={0}>0 · 只写氛围</option>
                   <option value={1}>1 · 点到为止</option>
                   <option value={2}>2 · 直呼部位</option>
-                  <option value={3}>3 · 细节全写</option>
+                  <option value={3}>3 · 动作液体全写</option>
                 </select>
-                <p className="mt-1 text-[12px] text-gray-400">0 只写氛围 ｜ 1 点到为止 ｜ 2 直呼部位 ｜ 3 细节全写</p>
+                <p className="mt-1 text-[12px] text-gray-400">0 只写氛围 ｜ 1 点到为止 ｜ 2 直呼部位 ｜ 3 动作液体全写</p>
               </div>
 
               <div>

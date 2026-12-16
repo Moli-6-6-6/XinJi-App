@@ -49,26 +49,67 @@ const COINS_SUPER = 3;
 const COINS_PHONE = 1;
 const PHONE_DAILY_MESSAGE_LIMIT = 500;
 
+type ChatMode = 'basic' | 'super' | 'phone';
+
+interface ChatConfig {
+  base: string;
+  key: string;
+  model: string;
+  /** 后台「API 设置」显式配置的温度；null = 未配置，走模型自动参数 */
+  temperature: number | null;
+  /** 后台「API 设置」显式配置的最大 Token；null = 未配置 */
+  maxTokens: number | null;
+}
+
+const toFiniteNumber = (v: any): number | null => {
+  if (v === null || v === undefined || String(v).trim() === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+};
+
+/**
+ * 按「模型名 + 模式」自动给出生成参数（后台未单独填写温度 / 最大 Token 时使用）。
+ * - flash：短文 0.8，长文 0.85
+ * - V4 Pro：0.9
+ * - 长文 max_tokens 900，短文 500
+ * - 手机模式不套用自动温度（保持前端原有 1.0），除非后台显式配置
+ */
+function modelAutoGenParams(
+  model: string,
+  mode: ChatMode,
+): { temperature: number | null; maxTokens: number | null } {
+  if (mode === 'phone') return { temperature: null, maxTokens: null };
+  const name = String(model || '').toLowerCase();
+  const maxTokens = mode === 'super' ? 900 : 500;
+  if (name.includes('flash')) {
+    return { temperature: mode === 'super' ? 0.85 : 0.8, maxTokens };
+  }
+  if (/v4[\s._-]*pro/.test(name)) {
+    return { temperature: 0.9, maxTokens };
+  }
+  return { temperature: null, maxTokens: null };
+}
+
 /**
  * 模型配置：优先使用后台「API 设置」里保存的配置（管理员填的就是准的），
  * 数据库没有可用配置时再回退 Cloudflare 环境变量。
  */
 async function resolveChatConfig(
   env: any,
-  mode: 'basic' | 'super' | 'phone',
-): Promise<{ base: string; key: string; model: string } | null> {
+  mode: ChatMode,
+): Promise<ChatConfig | null> {
   const val = (v: any) => String(v || '').trim();
 
   // 1) 数据库里「当前使用中」的配置
   try {
     let row: any = await env.DB.prepare(
-      'SELECT base_url, api_key, model FROM model_providers WHERE mode = ?1 AND is_active = 1 LIMIT 1',
+      'SELECT base_url, api_key, model, temperature, max_tokens FROM model_providers WHERE mode = ?1 AND is_active = 1 LIMIT 1',
     )
       .bind(mode)
       .first();
     if (!row && mode === 'phone') {
       row = await env.DB.prepare(
-        "SELECT base_url, api_key, model FROM model_providers WHERE mode = 'basic' AND is_active = 1 LIMIT 1",
+        "SELECT base_url, api_key, model, temperature, max_tokens FROM model_providers WHERE mode = 'basic' AND is_active = 1 LIMIT 1",
       ).first();
     }
     if (row) {
@@ -76,7 +117,13 @@ async function resolveChatConfig(
       const dbKey = val(row.api_key);
       const dbModel = val(row.model);
       if (dbBase && dbKey && dbModel) {
-        return { base: dbBase, key: dbKey, model: dbModel };
+        return {
+          base: dbBase,
+          key: dbKey,
+          model: dbModel,
+          temperature: toFiniteNumber(row.temperature),
+          maxTokens: toFiniteNumber(row.max_tokens),
+        };
       }
     }
   } catch (err) {
@@ -101,7 +148,7 @@ async function resolveChatConfig(
     model = val(env.CHAT_MODEL_BASIC);
   }
   if (key && base && model) {
-    return { base: base.replace(/\/+$/, ''), key, model };
+    return { base: base.replace(/\/+$/, ''), key, model, temperature: null, maxTokens: null };
   }
 
   console.error('[chat config] 模型未配置', { mode });
@@ -651,6 +698,16 @@ async function countTodayHolidayGifts(env: any, userId: string): Promise<number>
 }
 
 /** 新建一笔待领取转账（普通 ≤100；节日强制 100），返回 { id, amount }；失败返回 null */
+/** 金额分档：10~15 占 80%，15~20 占 10%，20~50 占 4%，50~70 占 3%，70~100 占 3% */
+function randomGiftAmount(): number {
+  const r = Math.random();
+  if (r < 0.8) return 10 + Math.floor(Math.random() * 6); // 10~15
+  if (r < 0.9) return 15 + Math.floor(Math.random() * 6); // 15~20
+  if (r < 0.94) return 20 + Math.floor(Math.random() * 31); // 20~50
+  if (r < 0.97) return 50 + Math.floor(Math.random() * 21); // 50~70
+  return 70 + Math.floor(Math.random() * 31); // 70~100
+}
+
 async function createPendingCoinGift(
   env: any,
   user: any,
@@ -721,13 +778,23 @@ async function applyTransferGuard(
   if (used >= TRANSFER_DAILY_MAX) {
     return { text: text.replace(TRANSFER_MARK_RE, '').trim(), gift: null };
   }
+  // 同一角色 1 小时内最多一笔，防止连着触发多笔
+  const lastRow: any = await env.DB.prepare(
+    'SELECT MAX(created_at) AS last FROM coin_gifts WHERE user_id = ?1 AND character_id = ?2',
+  )
+    .bind(user.id, characterId)
+    .first()
+    .catch(() => null);
+  const lastAt = String(lastRow?.last || '');
+  if (lastAt && Date.now() - new Date(lastAt).getTime() < 60 * 60 * 1000) {
+    return { text: text.replace(TRANSFER_MARK_RE, '').trim(), gift: null };
+  }
 
   let gift: { id: string; amount: number } | null = null;
-  const cleaned = text.replace(TRANSFER_MARK_RE, (_m: string, amtStr: string) => {
+  const cleaned = text.replace(TRANSFER_MARK_RE, () => {
     if (gift) return ''; // 一次回复只发一笔
-    const amt = Math.min(Math.floor(Number(amtStr) || 0), TRANSFER_MAX);
-    if (amt <= 0) return '';
-    gift = { id: '', amount: amt };
+    // 金额按服务端概率分布生成，不再听模型自己填的金额
+    gift = { id: '', amount: randomGiftAmount() };
     return '';
   }).trim();
 
@@ -916,8 +983,8 @@ function buildVoiceSystem(voice: VoiceProfile): string {
       : explicit === 1
         ? '点到为止，不直呼部位'
         : explicit === 2
-          ? '直呼身体部位，不回避细节'
-          : '细节全写，动作、触感、体液都不省略';
+          ? '直呼身体部位（逼/穴/鸡巴/奶子），禁止用「那里/下面/那处」这类含蓄替代词'
+          : '动作、液体全写：动作、触感、体液、过程都不省略，必须直呼器官';
   const initDesc =
     init === 'high'
       ? '会主动追问、吃醋、发难、下命令'
@@ -926,9 +993,8 @@ function buildVoiceSystem(voice: VoiceProfile): string {
         : '话少，基本等你开口';
 
   return [
-    '【你的说话方式】',
+    '【说话方式】本轮按以下设定表演：',
     `【角色说话方式设定】：你现在的核心语气是"${tone}"。具体表演要求如下：${tonePrompt}。你在回复的所有台词中，必须时刻保持这种语气。`,
-    `- 常用语气词：${voice.catchphrases.join('、')}`,
     `- 粗口程度：${dirty}/3（${dirtyDesc}）`,
     `- 露骨程度：${explicit}/3（${explicitDesc}）`,
     `- 主动性：${initDesc}`,
@@ -1194,11 +1260,20 @@ async function phoneTodayCount(env: any, userId: string, characterId: string): P
   return Number(row?.n || 0);
 }
 
-/** 生成参数：优先使用前端传值，空值走默认，最终强制限幅 */
-function resolveGenParams(body: any): { temperature: number; maxTokens: number } {
+/** 生成参数：后台配置 > 按模型名自动 > 前端传值 > 默认值，最终强制限幅 */
+function resolveGenParams(
+  body: any,
+  cfg?: { model?: string; temperature?: number | null; maxTokens?: number | null } | null,
+  mode: ChatMode = 'basic',
+): { temperature: number; maxTokens: number } {
   const isBlank = (v: any) => v === undefined || v === null || String(v).trim() === '';
-  const tempRaw = isBlank(body?.temperature) ? 0.7 : Number(body?.temperature);
-  const maxRaw = isBlank(body?.max_tokens) ? 1024 : Number(body?.max_tokens);
+  const auto = modelAutoGenParams(String(cfg?.model || ''), mode);
+  const dbTemp = typeof cfg?.temperature === 'number' && Number.isFinite(cfg.temperature) ? cfg.temperature : null;
+  const dbMax = typeof cfg?.maxTokens === 'number' && Number.isFinite(cfg.maxTokens) ? cfg.maxTokens : null;
+  const bodyTemp = isBlank(body?.temperature) ? null : Number(body?.temperature);
+  const bodyMax = isBlank(body?.max_tokens) ? null : Number(body?.max_tokens);
+  const tempRaw = dbTemp ?? auto.temperature ?? (bodyTemp !== null && Number.isFinite(bodyTemp) ? bodyTemp : 0.7);
+  const maxRaw = dbMax ?? auto.maxTokens ?? (bodyMax !== null && Number.isFinite(bodyMax) ? bodyMax : 1024);
   return {
     temperature: Math.min(Math.max(Number.isFinite(tempRaw) ? tempRaw : 0.7, 0), 1.2),
     maxTokens: Math.min(Math.max(Number.isFinite(maxRaw) ? maxRaw : 1024, 1), 2048),
@@ -1420,6 +1495,221 @@ function sanitizeChatText(text: string): string {
   return t;
 }
 
+// ---------- 回复长度硬约束 ----------
+// 字数只做上限：普通 110，超级 300。超过先让模型压缩；压缩失败才按整句收尾。
+// 任何情况下都不把一句话从中间切断。
+const REPLY_MAX: Record<'basic' | 'super' | 'phone', number> = {
+  basic: 110,
+  super: 300,
+  phone: 150,
+};
+
+const HISTORY_MAX: Record<'basic' | 'super' | 'phone', number> = {
+  basic: 80,
+  super: 280,
+  phone: 150,
+};
+
+function countReplyChars(text: string): number {
+  return Array.from(String(text || '').replace(/\s/g, '')).length;
+}
+
+function endsComplete(text: string): boolean {
+  const t = String(text || '').trim();
+  if (!t) return false;
+  const chars = Array.from(t);
+  const last = chars[chars.length - 1];
+  // 动作括号收尾也算完整（如：（他笑））
+  if (last === '）' || last === ')') return true;
+  let i = chars.length - 1;
+  while (i >= 0 && '”」』'.includes(chars[i])) i -= 1;
+  return i >= 0 && '。！？!?…'.includes(chars[i]);
+}
+
+/** 动作段落占比过低，说明模型把旁白写到了括号外，需要只修格式。 */
+function needsFormatRepair(text: string): boolean {
+  const paras = String(text || '')
+    .split(/\n+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (!paras.length) return false;
+  const withAction = paras.filter((p) => /[（(][^）)]+[）)]/.test(p)).length;
+  return withAction / paras.length < 0.34;
+}
+
+/** 是否是被逐句拆出来的「原子段」：单个动作括号，或只有一句的纯台词。 */
+function isAtomicChatParagraph(p: string): boolean {
+  if (/^（[^（）]+）$/.test(p)) return true;
+  if (/[（(]/.test(p)) return false;
+  const endings = p.match(/[。！？!?…]/g) || [];
+  return endings.length <= 1;
+}
+
+/** 段落格式统一：段内动作/台词不换行，只保留空行作为段落分隔；逐句拆出来的段会自动并成一段。 */
+function normalizeReplyParagraphs(text: string): string {
+  const base = String(text || '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[ \t]*\n[ \t]*(?:\n[ \t]*)+/g, '\n\n')
+    .replace(/([^\n])\n(?!\n)/g, '$1')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  if (!base) return base;
+  const paras = base.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
+  if (paras.length > 1) {
+    const atomic = paras.filter(isAtomicChatParagraph).length;
+    if (atomic / paras.length >= 0.5) return paras.join('');
+  }
+  return base;
+}
+
+/** 超过 max 时回退到最近一个完整句末；绝不切在括号内。 */
+function cutAtCompleteSentence(text: string, max: number): string {
+  const s = String(text || '').trim();
+  if (countReplyChars(s) <= max) return s;
+  const chars = Array.from(s);
+  let count = 0;
+  let depth = 0;
+  let lastComplete = -1;
+  for (let i = 0; i < chars.length; i += 1) {
+    const ch = chars[i];
+    if (/\s/.test(ch)) continue;
+    count += 1;
+    if (ch === '（' || ch === '(') depth += 1;
+    else if (ch === '）' || ch === ')') depth = Math.max(0, depth - 1);
+    if (depth === 0 && '。！？!?…'.includes(ch)) {
+      let j = i + 1;
+      while (j < chars.length && '…。！？!?”」』'.includes(chars[j])) {
+        count += 1;
+        j += 1;
+      }
+      lastComplete = j;
+      i = j - 1;
+    }
+    if (count >= max) break;
+  }
+  if (lastComplete > 0) return chars.slice(0, lastComplete).join('').trimEnd();
+
+  // 兜底：没有句末标点时，在 max 处切，并去掉未闭合的括号/引号
+  let head = chars.slice(0, max).join('');
+  const lastOpen = Math.max(head.lastIndexOf('（'), head.lastIndexOf('('));
+  const lastClose = Math.max(head.lastIndexOf('）'), head.lastIndexOf(')'));
+  if (lastOpen > lastClose) head = head.slice(0, lastOpen);
+  head = head.replace(/[（(“「『【][^）)”」』】]*$/, '').trimEnd();
+  head = head.replace(/[，、；：,;:]+$/, '');
+  return head ? `${head}。` : s;
+}
+
+/** 手机模式按整条气泡收尾，绝不把一条微信切成半句。 */
+function trimPhoneBubbles(text: string, max: number): string {
+  const s = String(text || '').trim();
+  if (!s || countReplyChars(s) <= max) return s;
+  const parts = s.split('||').map((p) => p.trim()).filter(Boolean);
+  if (parts.length <= 1) return cutAtCompleteSentence(s, max);
+  const kept: string[] = [];
+  let count = 0;
+  for (const part of parts) {
+    const c = countReplyChars(part);
+    if (kept.length && count + c > max) break;
+    if (!kept.length && c > max) {
+      kept.push(cutAtCompleteSentence(part, max));
+      break;
+    }
+    kept.push(part);
+    count += c;
+  }
+  return kept.join('||');
+}
+
+/** 用同一模型把超长回复压缩，或把最后一句补完整。失败返回空串。 */
+async function rewriteReply(
+  cfg: { base: string; key: string; model: string },
+  text: string,
+  instruction: string,
+): Promise<string> {
+  try {
+    console.log('[llm] rewrite', cfg.model);
+    const res = await fetch(cfg.base + '/chat/completions', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${cfg.key}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: cfg.model,
+        messages: [
+          {
+            role: 'system',
+            content:
+              '你是中文文字编辑。只输出改写后的正文，不要解释、不要加引号；保留角色口吻、关键动作和最后一句的情绪，句子必须完整。',
+          },
+          { role: 'user', content: `${instruction}\n\n原文：\n${text}` },
+        ],
+        stream: false,
+        temperature: 0.2,
+        max_tokens: 700,
+        thinking: { type: 'disabled' },
+      }),
+    });
+    if (!res.ok) return '';
+    const data: any = await res.json().catch(() => null);
+    const out = String(data?.choices?.[0]?.message?.content || '').trim();
+    return out.replace(/^["“]/, '').replace(/["”]$/, '').trim();
+  } catch {
+    return '';
+  }
+}
+
+async function enforceReplyLength(
+  text: string,
+  mode: 'basic' | 'super' | 'phone',
+  cfg: { base: string; key: string; model: string },
+): Promise<string> {
+  let out = String(text || '').trim();
+  if (!out) return out;
+  if (mode === 'phone') return trimPhoneBubbles(out, REPLY_MAX.phone);
+  const max = REPLY_MAX[mode];
+
+  if (countReplyChars(out) > max) {
+    const compressed = await rewriteReply(
+      cfg,
+      out,
+      `把下面这段角色回复压缩到 ${max - 20} 字以内。保留角色口吻、关键动作和最后一句的情绪落点，句子必须完整，不要新增情节。`,
+    );
+    const minCompressed = mode === 'super' ? 120 : 40;
+    if (
+      compressed &&
+      countReplyChars(compressed) >= minCompressed &&
+      countReplyChars(compressed) < countReplyChars(out)
+    ) {
+      out = compressed;
+    }
+  }
+
+  if (!endsComplete(out)) {
+    const completed = await rewriteReply(
+      cfg,
+      out,
+      '保持原长度和角色口吻，把最后一句补完整；不要新增情节，不要解释。',
+    );
+    if (completed && completed.length >= 20 && endsComplete(completed)) out = completed;
+  }
+
+  // 格式修复：动作/心理/环境被写到括号外时，只修格式，不改剧情。
+  if (needsFormatRepair(out)) {
+    const fixed = await rewriteReply(
+      cfg,
+      out,
+      '只调整格式，不改剧情、不删台词：把所有动作、心理、环境用（）包住；台词写在括号外，不加引号；保持原有长度和角色口吻；只输出正文。',
+    );
+    if (fixed && countReplyChars(fixed) >= Math.min(80, countReplyChars(out) * 0.6) && !needsFormatRepair(fixed)) {
+      out = fixed;
+    }
+  }
+
+  if (countReplyChars(out) > max) out = cutAtCompleteSentence(out, max);
+  if (!endsComplete(out)) out = cutAtCompleteSentence(`${out}。`, max);
+  // 统一全角括号，避免短文模式出现半角 ( ) 与长文模式不一致
+  out = out.replace(/\(/g, '（').replace(/\)/g, '）');
+  return out;
+}
+
 async function handleChat(request: Request, env: any, ctx?: any) {
   const user = await getSessionUser(env, request);
   if (!user) return fail('请先登录', 401);
@@ -1428,6 +1718,7 @@ async function handleChat(request: Request, env: any, ctx?: any) {
   const body: any = await request.json().catch(() => ({}));
   const messages = body?.messages;
   if (!Array.isArray(messages) || messages.length === 0) return fail('缺少 messages');
+  const isRewrite = Boolean(body?.rewrite);
 
   const characterId = String(body?.characterId || '').trim();
 
@@ -1498,13 +1789,15 @@ async function handleChat(request: Request, env: any, ctx?: any) {
     summaryContent = String(summaryRow?.content || '');
 
     if (summaryContent) {
-      const oldestRow: any = await env.DB.prepare(
-        "SELECT MIN(created_at) AS oldest FROM chat_messages WHERE chat_id = ?1 AND role != 'system'",
+      // 压缩只归档、不删除：以「最新一条已归档消息」的时间为分界，之后的消息才发给模型。
+      // 旧版压缩会真的删消息，没有 archived 行 → 分界为空，剩余消息照常发送。
+      const archivedRow: any = await env.DB.prepare(
+        "SELECT MAX(created_at) AS boundary FROM chat_messages WHERE chat_id = ?1 AND archived_at IS NOT NULL",
       )
         .bind(chatId)
         .first()
         .catch(() => null);
-      dialogBoundary = String(oldestRow?.oldest || '');
+      dialogBoundary = String(archivedRow?.boundary || '');
     }
   }
 
@@ -1522,17 +1815,22 @@ async function handleChat(request: Request, env: any, ctx?: any) {
     .slice(0, 2)
     .map((m: any) => ({ role: m.role, content: m.content }));
 
-  // 已压缩进摘要的旧对话不再重复发送：丢弃早于分界的消息（前端未带 createdAt 时保守保留）
+  // 已经归档进摘要的旧对话不再发送给模型：分界之后的消息才传（前端未带 createdAt 时保守保留）
+  // 历史里的长回复只保留到上限，避免模型把旧长度当成本轮模板。
+  const historyMax = HISTORY_MAX[mode];
   const dialogMessages = cleanedMessages
     .filter((m: any) => m.role !== 'system')
-    .filter((m: any) => !dialogBoundary || !m.createdAt || m.createdAt >= dialogBoundary)
-    .map((m: any) => ({
-      role: m.role,
-      content:
+    .filter((m: any) => !dialogBoundary || !m.createdAt || m.createdAt > dialogBoundary)
+    .map((m: any) => {
+      let content =
         hasHolidayTrigger && String(m.content || '').includes(HOLIDAY_TRIGGER)
           ? ''
-          : sanitizeChatText(m.content),
-    }));
+          : sanitizeChatText(m.content);
+      if (m.role === 'assistant' && countReplyChars(content) > historyMax) {
+        content = cutAtCompleteSentence(content, historyMax);
+      }
+      return { role: m.role, content };
+    });
 
   // 深层记忆回溯：只在命中时插入一条 system message，未命中时数组结构与原来完全一致
   let memorySystem = '';
@@ -1609,10 +1907,10 @@ async function handleChat(request: Request, env: any, ctx?: any) {
     const phoneRules = [
       '【手机模式规则】',
       `你是「${String(body?.characterName || '对方')}」，正在用手机和用户发微信。这是真人聊天，不是写小说，也不是客服问答。`,
-      '1. 语感：极度口语化，多用短句和语气词（啊、呢、吧、嘛、呗、啦、哼、啧、嗯、诶、咯、喔），可以用网络用语、省略主语、偶尔错别字。像真人发微信，别端着、别平、别像客服。',
-      '2. 条数：每次回复 2~3 条短消息，必须用 || 分隔（不要用换行分行）；总字数控制在 50~80 字。例如：在干嘛？||刚下班累死了||你呢。',
-      '3. 长度：每条不超过 25 字，宁可短、碎、跳，也不要长篇大论或总结。',
-      '4. 情绪：如果用户只发表情包、敷衍（嗯/哦/随便/……），你必须连续追问或表达小情绪，例如：就这？||不想理我？||说话啊。',
+      '1. 语感：极度口语化，语气词按人物习惯自然出现，固定 1~2 个口头禅即可，不要每句都带；像真人发微信，别端着、别平、别像客服。不要每轮都用命令句，也别反复套同一个句式；多自然接话、提问或吐槽，口癖不必每轮都出现。',
+      '2. 条数：每次回复 1~5 条，条数不固定、按内容决定，不要每次都凑 3 条；必须用 || 分隔（不要用换行分行），总字数不超过 150 字，别写成长篇小作文。',
+      '3. 长度：每条字数不固定，可以一条说长一点，也可以只回一两个字；每条说完整，不要凑条数。',
+      '4. 情绪：如果用户只发表情包、敷衍（嗯/哦/随便/……），你要有情绪地接话或追问，别端着；不要每次都凑成固定几条。',
       '5. 禁止：不要括号里的动作描写！不要旁白！不要心理独白！不要"作为AI"之类的自我说明。',
       '6. 只输出消息本身，不要加引号、不要加编号、不要解释。',
     ].join('\n');
@@ -1650,7 +1948,11 @@ async function handleChat(request: Request, env: any, ctx?: any) {
 
   // 手机聊天：风格要求已统一放在上面的【手机模式规则】里，这里不再重复追加，避免提示词冗余
 
-  const genParams = resolveGenParams(body);
+  const genParams = resolveGenParams(body, cfg, mode);
+  console.log(
+    '[llm] chat',
+    JSON.stringify({ mode, model, temperature: genParams.temperature, max_tokens: genParams.maxTokens }),
+  );
   const upstream = await fetch(base + '/chat/completions', {
     method: 'POST',
     headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
@@ -1675,7 +1977,7 @@ async function handleChat(request: Request, env: any, ctx?: any) {
     const coins = mode === 'super' ? COINS_SUPER : mode === 'phone' ? COINS_PHONE : COINS_BASIC;
     try {
       if (!isHolidayTrigger) {
-        await env.DB.prepare('UPDATE users SET coins = coins - ?1 WHERE id = ?2').bind(cost, user.id).run();
+        await spendCoins(env, user.id, cost);
         const charName = String(body?.characterName || '').slice(0, 40);
         await logCoins(
           env,
@@ -1683,7 +1985,7 @@ async function handleChat(request: Request, env: any, ctx?: any) {
           -cost,
           balance - cost,
           'chat',
-          `${mode === 'super' ? '超级模式' : mode === 'phone' ? '手机模式' : '普通模式'}对话${charName ? ` · ${charName}` : ''}`,
+          `${mode === 'super' ? '长文模式' : mode === 'phone' ? '手机模式' : '短文模式'}对话${charName ? ` · ${charName}` : ''}`,
         );
       }
     } catch {
@@ -1778,6 +2080,22 @@ async function handleChat(request: Request, env: any, ctx?: any) {
   } catch {
     giftInfo = null;
   }
+
+  // 硬性长度约束：超过上限先压缩；压缩失败按整句收尾，绝不出半句。
+  // 改写请求以用户要求为准，不套用常规篇幅上限。
+  // 先合并段内换行，避免逐句成段的输出被误判为「旁白写到了括号外」而触发多余的格式修复请求。
+  if (mode !== 'phone') fullReply = normalizeReplyParagraphs(fullReply);
+  if (fullReply && !isRewrite) {
+    try {
+      fullReply = await enforceReplyLength(fullReply, mode, { base, key, model });
+    } catch (e: any) {
+      console.warn('[reply length]', e?.message || e);
+      fullReply = cutAtCompleteSentence(fullReply, REPLY_MAX[mode]);
+    }
+  }
+
+  // 段落格式统一：段落内动作/台词连成一行，仅保留空行作为段落分隔（手机模式按气泡处理）
+  if (mode !== 'phone') fullReply = normalizeReplyParagraphs(fullReply);
 
   // 把处理后的整段回复重新封装成 SSE 下发；前端仍按字符做打字机渲染
   const sseChunk = `data: ${JSON.stringify({ choices: [{ delta: { content: fullReply } }] })}\n\n`;
@@ -1879,7 +2197,11 @@ async function handlePhoneProactive(request: Request, env: any) {
     '禁止括号动作、旁白、心理独白，不要解释，只输出消息本身。',
   ].join('\n');
 
-  const genParams = resolveGenParams(body);
+  const genParams = resolveGenParams(body, cfg, 'phone');
+  console.log(
+    '[llm] phone',
+    JSON.stringify({ model, temperature: genParams.temperature, max_tokens: genParams.maxTokens }),
+  );
   const upstream = await fetch(base + '/chat/completions', {
     method: 'POST',
     headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
@@ -1915,24 +2237,24 @@ async function handlePhoneProactive(request: Request, env: any) {
 async function maybeCompressChatMemory(env: any, userId: string, characterId: string): Promise<void> {
   const chatId = chatIdOf(userId, characterId);
 
-  // 1. 查询该用户与当前角色的有效对话条数（system 摘要不计入）
+  // 1. 查询该用户与当前角色的有效对话条数（system 摘要、已归档的不计入）
   const cnt: any = await env.DB.prepare(
-    "SELECT COUNT(1) AS n FROM chat_messages WHERE chat_id = ?1 AND role != 'system'",
+    "SELECT COUNT(1) AS n FROM chat_messages WHERE chat_id = ?1 AND role != 'system' AND archived_at IS NULL",
   )
     .bind(chatId)
     .first();
   if (Number(cnt?.n || 0) <= 30) return;
 
-  // 2. 提取最前面的 20 条旧对话
+  // 2. 提取最前面的 20 条旧对话（只挑还没归档的）
   const oldRes: any = await env.DB.prepare(
-    "SELECT id, role, content FROM chat_messages WHERE chat_id = ?1 AND role != 'system' ORDER BY created_at ASC, rowid ASC LIMIT 20",
+    "SELECT id, role, content FROM chat_messages WHERE chat_id = ?1 AND role != 'system' AND archived_at IS NULL ORDER BY created_at ASC, rowid ASC LIMIT 20",
   )
     .bind(chatId)
     .all();
   const oldRows: any[] = oldRes.results || [];
   if (oldRows.length < 20) return;
 
-  // 3. 记忆压缩复用普通模式的环境变量配置
+  // 3. 记忆压缩复用短文模式的环境变量配置
   const cfg = await resolveChatConfig(env, 'basic');
   if (!cfg) return;
   const { base, key, model } = cfg;
@@ -1942,6 +2264,7 @@ async function maybeCompressChatMemory(env: any, userId: string, characterId: st
     .join('\n');
 
   // 4. 调用便宜模型生成前情提要
+  console.log('[llm] compress', model);
   const upstream = await fetch(base + '/chat/completions', {
     method: 'POST',
     headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
@@ -1968,9 +2291,10 @@ async function maybeCompressChatMemory(env: any, userId: string, characterId: st
   const summary = String(data?.choices?.[0]?.message?.content || '').trim().slice(0, 400);
   if (!summary) return;
 
-  // 5. 删除旧对话并插入系统摘要（同一批次事务）
+  // 5. 旧对话只做「归档」不删除：用户前端仍能看到完整历史，只是不再发给模型
+  const archivedAt = new Date().toISOString();
   const stmts: any[] = oldRows.map((r: any) =>
-    env.DB.prepare('DELETE FROM chat_messages WHERE id = ?1').bind(r.id),
+    env.DB.prepare('UPDATE chat_messages SET archived_at = ?1 WHERE id = ?2').bind(archivedAt, r.id),
   );
   stmts.push(
     env.DB.prepare(
@@ -1980,7 +2304,7 @@ async function maybeCompressChatMemory(env: any, userId: string, characterId: st
       chatId,
       'system',
       '【前情提要】: ' + summary,
-      new Date().toISOString(),
+      archivedAt,
     ),
   );
   await env.DB.batch(stmts);
@@ -1990,9 +2314,23 @@ async function maybeCompressChatMemory(env: any, userId: string, characterId: st
 // ⚠️ 安全提醒：model_providers.api_key 目前以明文存于 D1（仅管理员可读写）。
 // 日后如果开放多管理员权限，必须改为服务端加密存储（如 AES-GCM + env 中的主密钥），
 // 禁止任何接口向前端回传明文 Key。
+
+/** 后台可选数值参数：undefined=未传（保持原值），null/空串=清空（走自动），越界=报错 */
+function parseProviderParam(
+  v: any,
+  min: number,
+  max: number,
+): { provided: boolean; value: number | null; ok: boolean } {
+  if (v === undefined) return { provided: false, value: null, ok: true };
+  if (v === null || String(v).trim() === '') return { provided: true, value: null, ok: true };
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < min || n > max) return { provided: true, value: null, ok: false };
+  return { provided: true, value: n, ok: true };
+}
+
 async function handleModelProviders(env: any) {
   const { results } = await env.DB.prepare(
-    'SELECT id, name, mode, base_url, api_key, model, is_active, created_at, updated_at FROM model_providers ORDER BY mode, created_at DESC',
+    'SELECT id, name, mode, base_url, api_key, model, temperature, max_tokens, is_active, created_at, updated_at FROM model_providers ORDER BY mode, created_at DESC',
   ).all();
   const items = (results || []).map((r: any) => ({
     id: r.id,
@@ -2001,6 +2339,8 @@ async function handleModelProviders(env: any) {
     baseUrl: r.base_url,
     hasKey: Boolean(r.api_key),
     model: r.model,
+    temperature: toFiniteNumber(r.temperature),
+    maxTokens: toFiniteNumber(r.max_tokens),
     isActive: r.is_active === 1,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
@@ -2016,10 +2356,25 @@ async function handleModelProviderCreate(request: Request, env: any) {
   const apiKey = String(b?.apiKey || '').trim();
   const model = String(b?.model || '').trim();
   if (!name || !baseUrl || !apiKey || !model) return fail('名称、地址、Key、模型名都不能为空', 400);
+  const tempParam = parseProviderParam(b?.temperature, 0, 1.2);
+  const maxParam = parseProviderParam(b?.maxTokens ?? b?.max_tokens, 1, 2048);
+  if (!tempParam.ok) return fail('温度需在 0~1.2 之间', 400);
+  if (!maxParam.ok) return fail('最大 Token 需在 1~2048 之间', 400);
   const id = 'mp_' + randomHex(8);
   await env.DB.prepare(
-    'INSERT INTO model_providers (id, name, mode, base_url, api_key, model, is_active) VALUES (?1,?2,?3,?4,?5,?6,0)',
-  ).bind(id, name, mode, baseUrl, apiKey, model).run();
+    'INSERT INTO model_providers (id, name, mode, base_url, api_key, model, temperature, max_tokens, is_active) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,0)',
+  )
+    .bind(
+      id,
+      name,
+      mode,
+      baseUrl,
+      apiKey,
+      model,
+      tempParam.value,
+      maxParam.value === null ? null : Math.round(maxParam.value),
+    )
+    .run();
   return json({ ok: true, id });
 }
 
@@ -2032,9 +2387,21 @@ async function handleModelProviderUpdate(request: Request, env: any, id: string)
   const apiKey = b?.apiKey ? String(b.apiKey).trim() : cur.api_key;
   const model = String(b?.model ?? cur.model).trim();
   if (!name || !baseUrl || !model) return fail('名称、地址、模型名不能为空', 400);
+  const tempParam = parseProviderParam(b?.temperature, 0, 1.2);
+  const maxParam = parseProviderParam(b?.maxTokens ?? b?.max_tokens, 1, 2048);
+  if (!tempParam.ok) return fail('温度需在 0~1.2 之间', 400);
+  if (!maxParam.ok) return fail('最大 Token 需在 1~2048 之间', 400);
+  const temperature = tempParam.provided ? tempParam.value : toFiniteNumber(cur.temperature);
+  const maxTokens = maxParam.provided
+    ? maxParam.value === null
+      ? null
+      : Math.round(maxParam.value)
+    : toFiniteNumber(cur.max_tokens);
   await env.DB.prepare(
-    "UPDATE model_providers SET name = ?1, base_url = ?2, api_key = ?3, model = ?4, updated_at = datetime('now') WHERE id = ?5",
-  ).bind(name, baseUrl, apiKey, model, id).run();
+    "UPDATE model_providers SET name = ?1, base_url = ?2, api_key = ?3, model = ?4, temperature = ?5, max_tokens = ?6, updated_at = datetime('now') WHERE id = ?7",
+  )
+    .bind(name, baseUrl, apiKey, model, temperature, maxTokens, id)
+    .run();
   return json({ ok: true });
 }
 
@@ -3208,15 +3575,16 @@ async function handleChatList(env: any, user: any, channel = 'chat') {
 
 async function handleChatMessages(env: any, user: any, characterId: string, channel = 'chat') {
   const chatId = chatIdOf(user.id, characterId, channel);
-  // 清理「孤儿回复」：回溯后可能只剩 AI 的回复、没有对应的用户消息，
-  // 这些消息会显示在开场白下面，看起来像聊天记录串位。直接删掉。
+  // 清理「孤儿回复」：只删「排在第一句用户消息之前」的 AI 回复。
+  // 注意不能用 created_at 比较：用户消息和它的回复常常是同一毫秒，
+  // 用 <= MIN(user) 会把刚生成的正常回复一起删掉（返回再进就"消失"）。
   try {
     await env.DB.prepare(
       `DELETE FROM chat_messages
        WHERE chat_id = ?1 AND role = 'assistant'
-         AND created_at <= COALESCE(
-           (SELECT MIN(created_at) FROM chat_messages WHERE chat_id = ?1 AND role = 'user'),
-           '9999-12-31T23:59:59.999Z'
+         AND rowid < COALESCE(
+           (SELECT MIN(rowid) FROM chat_messages WHERE chat_id = ?1 AND role = 'user'),
+           0
          )`,
     )
       .bind(chatId)
@@ -3393,8 +3761,9 @@ async function handleChatExport(env: any, user: any, characterId: string, channe
     .map((r) => `${r.role === 'user' ? '我' : '对方'}  ${r.created_at}\n${readableForExport(r.content)}`)
     .join('\n\n');
 
-  // 扣币 + 记流水
-  await env.DB.prepare('UPDATE users SET coins = coins - ?1 WHERE id = ?2').bind(EXPORT_COST, user.id).run();
+  // 扣币 + 记流水（优先扣福利币）
+  const paid = await spendCoins(env, user.id, EXPORT_COST);
+  if (!paid) return fail(`共鸣币不足（导出需要 ${EXPORT_COST} 币）`, 402);
   await logCoins(env, user.id, -EXPORT_COST, balance - EXPORT_COST, 'export', '导出聊天记录');
 
   // 隐私：导出后彻底删除该会话
@@ -3435,7 +3804,8 @@ async function handleExportDeduct(request: Request, env: any, user: any) {
   const balance = Number(balRow?.coins || 0);
   if (balance < cost) return json({ success: false, message: '余额不足' }, 200);
 
-  await env.DB.prepare('UPDATE users SET coins = coins - ?1 WHERE id = ?2').bind(cost, user.id).run();
+  const paid = await spendCoins(env, user.id, cost);
+  if (!paid) return json({ success: false, message: '余额不足' }, 200);
   await logCoins(env, user.id, -cost, balance - cost, 'export', `导出聊天记录（${format.toUpperCase()}）`);
 
   // 先把这段对话取出来交给前端，再按隐私承诺从服务器删除
@@ -3622,17 +3992,28 @@ async function handleAdminSaveBanner(request: Request, env: any, user: any) {
   return json({ ok: true, config: cfg });
 }
 
+const isOrderExpired = (r: any) =>
+  r.status === 'pending' &&
+  Boolean(r.expires_at) &&
+  Number.isFinite(Date.parse(String(r.expires_at))) &&
+  Date.parse(String(r.expires_at)) <= Date.now();
+
 const rowToOrder = (r: any) => ({
   id: r.id,
   userId: r.user_id,
   nickname: r.nickname || '',
   amountFen: Number(r.amount_fen || 0),
+  payAmount: Number(r.pay_amount || r.amount_fen || 0),
+  payChannel: r.pay_channel || null,
   coins: Number(r.coins || 0),
-  status: r.status,
+  status: isOrderExpired(r) ? 'expired' : r.status,
   remark: r.remark || '',
   createdAt: r.created_at,
+  expiresAt: r.expires_at || null,
   submittedAt: r.submitted_at || null,
   paidAt: r.paid_at || null,
+  revokeReason: r.revoke_reason || '',
+  revokedAt: r.revoked_at || null,
 });
 
 // 角色赞赏人数（公开计数，按不同用户去重）
@@ -3661,10 +4042,8 @@ async function handleTipCreate(request: Request, env: any, user: any) {
     if (!characterId) return fail('缺少角色信息');
     if (!Number.isFinite(amount) || amount < 1) return fail('最低赞赏 1 币');
     if (amount > 5000) return fail('单笔赞赏不能超过 5000 币');
-    const upd: any = await env.DB.prepare(
-      'UPDATE users SET coins = coins - ?1 WHERE id = ?2 AND coins >= ?1',
-    ).bind(amount, user.id).run();
-    if (!upd?.meta?.changes) return fail('共鸣币不足', 400);
+    const paid = await spendCoins(env, user.id, amount);
+    if (!paid) return fail('共鸣币不足', 400);
     const row: any = await env.DB.prepare('SELECT coins FROM users WHERE id = ?1').bind(user.id).first();
     const balance = Number(row?.coins || 0);
     const now = new Date().toISOString();
@@ -3714,19 +4093,39 @@ async function handleOrderCreate(request: Request, env: any, user: any) {
   const coins = amountFen + (first ? (FIRST_RECHARGE_BONUS[String(amountFen)] || 0) : 0);
   const id = 'o_' + randomHex(10);
   const now = new Date().toISOString();
+  const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+  let payAmount = 0;
+  for (let i = 0; i < 20; i++) {
+    const random = new Uint32Array(1);
+    crypto.getRandomValues(random);
+    const candidate = amountFen + 1 + (random[0] % 99);
+    const existing = await env.DB.prepare(
+      "SELECT id FROM orders WHERE status = 'pending' AND pay_amount = ?1 AND expires_at > ?2 LIMIT 1",
+    ).bind(candidate, now).first();
+    if (!existing) {
+      payAmount = candidate;
+      break;
+    }
+  }
+  if (!payAmount) return fail('当前充值人数较多，请稍后重试', 503);
   await env.DB.prepare(
-    'INSERT INTO orders (id, user_id, nickname, amount_fen, coins, status, channel, created_at, updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?8)',
+    'INSERT INTO orders (id, user_id, nickname, amount_fen, pay_amount, coins, status, channel, expires_at, created_at, updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10)',
   )
-    .bind(id, user.id, user.nickname || '', amountFen, coins, 'pending', 'qr', now)
+    .bind(id, user.id, user.nickname || '', amountFen, payAmount, coins, 'pending', 'qr', expiresAt, now)
     .run();
   await createNotification(env, {
     id: `n_order_submitted_${id}`,
     kind: 'notice',
     userId: user.id,
-    title: '您的订单已提交审核',
-    content: `订单 ${id} 已提交审核，请耐心等待管理员确认。`,
+    title: '充值订单已创建',
+    content: `订单 ${id} 已创建，请在 10 分钟内支付精确金额 ¥${(payAmount / 100).toFixed(2)}。`,
   });
-  return json({ order: { id, amountFen, coins, status: 'pending', createdAt: now } });
+  const [wxQr, zfbQr] = await Promise.all([getSetting(env, 'wx_qr'), getSetting(env, 'zfb_qr')]);
+  return json({
+    order: { id, amountFen, payAmount, coins, status: 'pending', createdAt: now, expiresAt },
+    wxQr,
+    zfbQr,
+  });
 }
 
 async function handleOrderSubmit(request: Request, env: any, user: any, id: string) {
@@ -3734,18 +4133,23 @@ async function handleOrderSubmit(request: Request, env: any, user: any, id: stri
   const row: any = await env.DB.prepare('SELECT * FROM orders WHERE id = ?1').bind(id).first();
   if (!row) return fail('订单不存在', 404);
   if (String(row.user_id) !== String(user.id)) return fail('无权限', 403);
-  if (row.status !== 'pending') return json({ ok: true, status: row.status });
+  if (!['pending', 'expired', 'manual_review'].includes(String(row.status))) {
+    return json({ ok: true, status: row.status });
+  }
+  if (row.status === 'manual_review' && row.submitted_at) return json({ ok: true, status: 'manual_review' });
   const now = new Date().toISOString();
-  await env.DB.prepare('UPDATE orders SET remark = ?1, submitted_at = ?2, updated_at = ?2 WHERE id = ?3')
+  await env.DB.prepare(
+    "UPDATE orders SET status = 'manual_review', remark = ?1, submitted_at = ?2, updated_at = ?2 WHERE id = ?3 AND status IN ('pending', 'expired', 'manual_review')",
+  )
     .bind(String(body.remark || '').slice(0, 200), now, id)
     .run();
   await notifyAdmin(
     env,
     '充值待审核',
-    `用户：${row.nickname || '未填'}\n金额：¥${(Number(row.amount_fen) / 100).toFixed(2)}\n到账币：${row.coins}\n订单：${String(id).slice(-6)}`,
+    `用户：${row.nickname || '未填'}\n金额：¥${(Number(row.pay_amount || row.amount_fen) / 100).toFixed(2)}\n到账币：${row.coins}\n订单：${String(id).slice(-6)}`,
     5,
   );
-  return json({ ok: true, status: 'pending' });
+  return json({ ok: true, status: 'manual_review' });
 }
 
 async function handleOrderGet(env: any, user: any, id: string) {
@@ -3753,6 +4157,103 @@ async function handleOrderGet(env: any, user: any, id: string) {
   if (!row) return fail('订单不存在', 404);
   if (String(row.user_id) !== String(user.id) && user.role !== 'admin') return fail('无权限', 403);
   return json({ order: rowToOrder(row) });
+}
+
+async function handlePayStatus(env: any, user: any, url: URL) {
+  const id = String(url.searchParams.get('orderId') || '').slice(0, 64);
+  if (!id) return fail('缺少订单号');
+  const row: any = await env.DB.prepare('SELECT * FROM orders WHERE id = ?1').bind(id).first();
+  if (!row) return fail('订单不存在', 404);
+  if (String(row.user_id) !== String(user.id) && user.role !== 'admin') return fail('无权限', 403);
+  if (isOrderExpired(row)) {
+    const now = new Date().toISOString();
+    await env.DB.prepare(
+      "UPDATE orders SET status = 'expired', updated_at = ?1 WHERE id = ?2 AND status = 'pending'",
+    ).bind(now, id).run();
+    row.status = 'expired';
+    row.updated_at = now;
+  }
+  return json({ code: 1, status: row.status, order: rowToOrder(row) });
+}
+
+async function handlePayNotify(request: Request, env: any) {
+  try {
+    const body: any = await request.json().catch(() => ({}));
+    const expectedSecret = String(env.PAY_NOTIFY_SECRET || '');
+    if (!expectedSecret || String(body?.secret || '') !== expectedSecret) {
+      return json({ code: 0, msg: 'forbidden' }, 403);
+    }
+    const amount = Number(body?.amount);
+    const channel = String(body?.channel || '');
+    const ts = Number(body?.ts);
+    if (!Number.isInteger(amount) || amount <= 0) return json({ code: 0, msg: 'invalid amount' }, 400);
+    if (!['wechat', 'alipay'].includes(channel)) return json({ code: 0, msg: 'invalid channel' }, 400);
+    if (!Number.isFinite(ts) || ts <= 0) return json({ code: 0, msg: 'invalid timestamp' }, 400);
+    const tsMs = ts < 1000000000000 ? ts * 1000 : ts;
+    if (Math.abs(Date.now() - tsMs) > 10 * 60 * 1000) {
+      return json({ code: 0, msg: 'timestamp expired' }, 400);
+    }
+    const amountYuan = String(body?.amountYuan || '').trim();
+    if (amountYuan) {
+      if (!/^\d+(?:\.\d{1,2})?$/.test(amountYuan)) return json({ code: 0, msg: 'invalid amountYuan' }, 400);
+      const [yuan, decimal = ''] = amountYuan.split('.');
+      const expectedAmount = Number(yuan) * 100 + Number((decimal + '00').slice(0, 2));
+      if (expectedAmount !== amount) return json({ code: 0, msg: 'amount mismatch' }, 400);
+    }
+    const raw = String(body?.raw || '').slice(0, 4000);
+    if (!raw) return json({ code: 0, msg: 'empty raw' }, 400);
+    const now = new Date().toISOString();
+    const matched: any = await env.DB.prepare(
+      "SELECT * FROM orders WHERE status = 'pending' AND pay_amount = ?1 AND expires_at > ?2 ORDER BY created_at ASC LIMIT 2",
+    ).bind(amount, now).all();
+    const candidates = matched.results || [];
+    if (candidates.length > 1) {
+      await env.DB.batch(candidates.map((row: any) =>
+        env.DB.prepare(
+          "UPDATE orders SET status = 'manual_review', pay_channel = ?1, notify_raw = ?2, updated_at = ?3 WHERE id = ?4 AND status = 'pending'",
+        ).bind(channel, raw, now, row.id),
+      ));
+      await notifyAdmin(env, '收款订单需人工核对', `金额：¥${(amount / 100).toFixed(2)}\n渠道：${channel}\n同金额待支付订单：${candidates.length} 笔`, 5);
+      return json({ code: 0, msg: 'multiple orders matched' }, 409);
+    }
+    if (candidates.length === 0) {
+      const paid = await env.DB.prepare(
+        "SELECT id FROM orders WHERE status = 'paid' AND pay_amount = ?1 AND pay_channel = ?2 AND notify_raw = ?3 LIMIT 1",
+      ).bind(amount, channel, raw).first();
+      if (paid) return json({ code: 1, msg: 'success' });
+      return json({ code: 0, msg: 'no matching pending order' }, 404);
+    }
+
+    const order = candidates[0];
+    const first = await isFirstRecharge(env, order.user_id, order.id);
+    const amountFen = Number(order.amount_fen || 0);
+    const coins = amountFen + (first ? (FIRST_RECHARGE_BONUS[String(amountFen)] || 0) : 0);
+    const logId = `l_order_${order.id}`;
+    const note = `充值 ¥${(amountFen / 100).toFixed(2)} · 自动到账`;
+    const results: any[] = await env.DB.batch([
+      env.DB.prepare(
+        "UPDATE orders SET status = 'paid', paid_at = ?1, updated_at = ?1, pay_channel = ?2, notify_raw = ?3, coins = ?4 WHERE id = ?5 AND status = 'pending' AND pay_amount = ?6 AND expires_at > ?1",
+      ).bind(now, channel, raw, coins, order.id, amount),
+      env.DB.prepare(
+        "UPDATE users SET coins = coins + ?1 WHERE id = ?2 AND EXISTS (SELECT 1 FROM orders WHERE id = ?3 AND status = 'paid' AND paid_at = ?4 AND notify_raw = ?5) AND NOT EXISTS (SELECT 1 FROM coin_logs WHERE id = ?6)",
+      ).bind(coins, order.user_id, order.id, now, raw, logId),
+      env.DB.prepare(
+        "INSERT OR IGNORE INTO coin_logs (id, user_id, delta, balance_after, kind, note, created_at) SELECT ?1, ?2, ?3, u.coins, 'recharge', ?4, ?5 FROM users u WHERE u.id = ?2 AND EXISTS (SELECT 1 FROM orders WHERE id = ?6 AND status = 'paid' AND paid_at = ?5 AND notify_raw = ?7)",
+      ).bind(logId, order.user_id, coins, note, now, order.id, raw),
+    ]);
+    if (!results[0]?.meta?.changes) return json({ code: 1, msg: 'success' });
+    await createNotification(env, {
+      id: `n_order_paid_${order.id}`,
+      kind: 'notice',
+      userId: String(order.user_id),
+      title: '充值已自动到账',
+      content: `您的充值订单已支付成功，${coins} 币已到账。`,
+    });
+    return json({ code: 1, msg: 'success' });
+  } catch (err) {
+    console.error('[pay notify] 处理失败', err);
+    return json({ code: 0, msg: 'internal error' }, 500);
+  }
 }
 
 async function handleMyOrders(env: any, user: any) {
@@ -3769,12 +4270,12 @@ async function handleAdminOrders(env: any, url: URL) {
   const kw = (url.searchParams.get('keyword') || '').trim();
   let sql = 'SELECT o.*, COALESCE(u.nickname, o.nickname) AS nickname FROM orders o LEFT JOIN users u ON u.id = o.user_id';
   if (status === 'pending') {
-    // 只显示用户已经确认付款并提交审核的订单；只点「立即充值」的草稿不进后台
-    sql += " WHERE o.status = 'pending' AND o.submitted_at IS NOT NULL";
+    // 待审核包含用户主动提交与自动匹配冲突的订单；未提交的待支付订单不进后台
+    sql += " WHERE (o.status = 'pending' AND o.submitted_at IS NOT NULL) OR o.status = 'manual_review'";
   } else if (status === 'paid' || status === 'rejected') {
     sql += ` WHERE o.status = '${status}'`;
   } else {
-    // 「全部记录」同样隐藏未提交的 pending 草稿
+    // 「全部记录」同样隐藏未提交的 pending 待支付订单
     sql += " WHERE NOT (o.status = 'pending' AND o.submitted_at IS NULL)";
   }
   sql += ' ORDER BY o.created_at DESC LIMIT 300';
@@ -3836,9 +4337,9 @@ async function handleAdminOrderReject(env: any, user: any, id: string) {
   if (user.role !== 'admin') return fail('无权限', 403);
   const row: any = await env.DB.prepare('SELECT user_id, status FROM orders WHERE id = ?1').bind(id).first();
   if (!row) return fail('订单不存在', 404);
-  if (row.status !== 'pending') return json({ ok: true, already: true });
+  if (!['pending', 'manual_review'].includes(String(row.status))) return json({ ok: true, already: true });
   const upd: any = await env.DB.prepare(
-    "UPDATE orders SET status = 'rejected', updated_at = ?1 WHERE id = ?2 AND status = 'pending'",
+    "UPDATE orders SET status = 'rejected', updated_at = ?1 WHERE id = ?2 AND status IN ('pending', 'manual_review')",
   )
     .bind(new Date().toISOString(), id)
     .run();
@@ -3851,6 +4352,54 @@ async function handleAdminOrderReject(env: any, user: any, id: string) {
     content: '您的充值订单未通过审核，请核对付款信息后重新提交或联系管理员。',
   });
   return json({ ok: true });
+}
+
+/** 管理员撤销已到账充值订单：回收该订单发放的共鸣币，并向用户推送通知 */
+async function handleAdminOrderRevoke(request: Request, env: any, user: any, id: string) {
+  if (user.role !== 'admin') return fail('无权限', 403);
+  const body: any = await request.json().catch(() => ({}));
+  const reason = String(body?.reason || '').trim();
+  if (!reason) return fail('请填写撤销理由');
+  if (reason.length > 500) return fail('撤销理由不能超过 500 字');
+
+  const order: any = await env.DB.prepare('SELECT * FROM orders WHERE id = ?1').bind(id).first();
+  if (!order) return fail('订单不存在', 404);
+  if (order.status === 'revoked') return fail('该订单已撤销', 400);
+  if (order.status !== 'paid') return fail('只有已到账的订单可以撤销', 400);
+
+  const now = new Date().toISOString();
+  const upd: any = await env.DB.prepare(
+    "UPDATE orders SET status = 'revoked', revoke_reason = ?1, revoked_at = ?2, updated_at = ?2 WHERE id = ?3 AND status = 'paid'",
+  )
+    .bind(reason, now, id)
+    .run();
+  if (!upd?.meta?.changes) return fail('该订单已撤销或状态已变化，请刷新后重试', 409);
+
+  const uid = String(order.user_id);
+  const amount = Math.max(0, Number(order.coins || 0));
+  const beforeRow: any = await env.DB.prepare('SELECT coins FROM users WHERE id = ?1').bind(uid).first();
+  const before = Number(beforeRow?.coins || 0);
+  await env.DB.prepare('UPDATE users SET coins = MAX(0, coins - ?1) WHERE id = ?2').bind(amount, uid).run();
+  const afterRow: any = await env.DB.prepare('SELECT coins FROM users WHERE id = ?1').bind(uid).first();
+  const after = Number(afterRow?.coins || 0);
+  const recovered = Math.max(0, before - after);
+  // 充值币属于正常币；确保福利币不超过剩余总余额
+  await env.DB.prepare(
+    'UPDATE user_stats SET welfare_coins = MIN(welfare_coins, ?1), updated_at = ?2 WHERE user_id = ?3',
+  )
+    .bind(after, now, uid)
+    .run();
+  if (recovered > 0) {
+    await logCoins(env, uid, -recovered, after, 'adjust', `充值订单撤销 · 回收 ${recovered} 币（${reason}）`);
+  }
+  await createNotification(env, {
+    id: `n_order_revoked_${id}`,
+    kind: 'notice',
+    userId: uid,
+    title: '充值订单已撤销',
+    content: `您的充值订单（¥${(Number(order.amount_fen || 0) / 100).toFixed(2)}，订单号 ${id}）已撤销，已回收 ${recovered} 币。\n撤销理由：${reason}`,
+  });
+  return json({ ok: true, recovered, coins: amount, balance: after });
 }
 
 // 展示数据（虚拟浏览/点赞/粉丝），只影响前台展示
@@ -4236,7 +4785,7 @@ async function handleAdminNotifications(env: any) {
     "SELECT COUNT(*) AS n, MAX(created_at) AS last FROM orders WHERE status = 'pending'",
   ).first();
   const submitted: any = await env.DB.prepare(
-    "SELECT COUNT(*) AS n FROM orders WHERE status = 'pending' AND submitted_at IS NOT NULL",
+    "SELECT COUNT(*) AS n FROM orders WHERE (status = 'pending' AND submitted_at IS NOT NULL) OR status = 'manual_review'",
   ).first();
   const feedback: any = await env.DB.prepare(
     "SELECT COUNT(*) AS n FROM feedbacks WHERE status = 'pending'",
@@ -4267,6 +4816,27 @@ async function logCoins(
   } catch {
     /* 流水失败不影响主流程 */
   }
+}
+
+/**
+ * 扣共鸣币：users.coins 是总余额，user_stats.welfare_coins 是其中的福利币。
+ * 优先扣福利币，不够的部分再扣正常币；返回余额是否足够并已扣款。
+ */
+async function spendCoins(env: any, userId: string, amount: number): Promise<boolean> {
+  const cost = Math.max(0, Math.floor(Number(amount) || 0));
+  if (!cost) return true;
+  const upd: any = await env.DB.prepare(
+    'UPDATE users SET coins = coins - ?1 WHERE id = ?2 AND coins >= ?1',
+  )
+    .bind(cost, userId)
+    .run();
+  if (!upd?.meta?.changes) return false;
+  await env.DB.prepare(
+    'UPDATE user_stats SET welfare_coins = MAX(0, welfare_coins - ?1), updated_at = ?2 WHERE user_id = ?3',
+  )
+    .bind(cost, new Date().toISOString(), userId)
+    .run();
+  return true;
 }
 
 async function handleCoinLogs(env: any, user: any, url: URL) {
@@ -5125,10 +5695,7 @@ export const onRequest = async (ctx: any): Promise<Response> => {
         ? String(body.initiative)
         : 'mid';
       const tone = String(body?.tone || '克制').slice(0, 8);
-      const catchphrases = Array.isArray(body?.catchphrases)
-        ? body.catchphrases.map((x: any) => String(x).slice(0, 6)).slice(0, 5)
-        : ['嗯', '说'];
-      const voice = { dirtyBase, explicitBase, initiative, tone, catchphrases };
+      const voice = { dirtyBase, explicitBase, initiative, tone };
       await env.DB.prepare('UPDATE characters SET voice = ?1 WHERE id = ?2')
         .bind(JSON.stringify(voice), cid)
         .run();
@@ -5461,6 +6028,13 @@ export const onRequest = async (ctx: any): Promise<Response> => {
 
     if (path === '/settings/public' && method === 'GET') return await handlePublicSettings(env);
 
+    if (path === '/pay/notify' && method === 'POST') return await handlePayNotify(request, env);
+    if (path === '/pay/status' && method === 'GET') {
+      const user = await getSessionUser(env, request);
+      if (!user) return fail('请先登录', 401);
+      return await handlePayStatus(env, user, url);
+    }
+
     if (path === '/banner' && method === 'GET') return await handlePublicBanner(env);
     if (path === '/admin/banner' && method === 'GET') {
       const user = await getSessionUser(env, request);
@@ -5580,12 +6154,13 @@ export const onRequest = async (ctx: any): Promise<Response> => {
       if (!user || user.role !== 'admin') return fail('无权限', 403);
       return await handleAdminOrders(env, url);
     }
-    const adminOrderAct = path.match(/^\/admin\/orders\/([^/]+)\/(confirm|reject)$/);
+    const adminOrderAct = path.match(/^\/admin\/orders\/([^/]+)\/(confirm|reject|revoke)$/);
     if (adminOrderAct && method === 'POST') {
       const user = await getSessionUser(env, request);
       if (!user || user.role !== 'admin') return fail('无权限', 403);
       const oid = decodeURIComponent(adminOrderAct[1]);
       if (adminOrderAct[2] === 'confirm') return await handleAdminOrderConfirm(env, user, oid);
+      if (adminOrderAct[2] === 'revoke') return await handleAdminOrderRevoke(request, env, user, oid);
       return await handleAdminOrderReject(env, user, oid);
     }
     if (path === '/admin/settings' && method === 'POST') {

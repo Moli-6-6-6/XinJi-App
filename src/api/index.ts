@@ -195,6 +195,8 @@ export interface ModelProviderItem {
   hasKey: boolean;
   apiKeyMasked: string;
   model: string;
+  temperature: number | null;
+  maxTokens: number | null;
   isActive: boolean;
 }
 
@@ -203,10 +205,25 @@ export const modelProviderApi = {
     const data = await apiFetch<{ items: ModelProviderItem[] }>('/api/admin/model-providers');
     return data.items || [];
   },
-  async create(payload: { name: string; mode: 'basic' | 'super' | 'phone'; baseUrl: string; apiKey: string; model: string }): Promise<{ ok: true; id: string }> {
+  async create(payload: {
+    name: string;
+    mode: 'basic' | 'super' | 'phone';
+    baseUrl: string;
+    apiKey: string;
+    model: string;
+    temperature?: number | null;
+    maxTokens?: number | null;
+  }): Promise<{ ok: true; id: string }> {
     return apiFetch('/api/admin/model-providers', { method: 'POST', body: JSON.stringify(payload) });
   },
-  async update(id: string, payload: { name?: string; baseUrl?: string; apiKey?: string; model?: string }): Promise<{ ok: true }> {
+  async update(id: string, payload: {
+    name?: string;
+    baseUrl?: string;
+    apiKey?: string;
+    model?: string;
+    temperature?: number | null;
+    maxTokens?: number | null;
+  }): Promise<{ ok: true }> {
     return apiFetch(`/api/admin/model-providers/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(payload) });
   },
   async remove(id: string): Promise<{ ok: true }> {

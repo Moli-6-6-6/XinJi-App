@@ -631,8 +631,8 @@ const DiscoverPage: React.FC = () => {
               <Copy className="h-4 w-4" />
               复制链接
             </button>
-            <p className="mt-2 text-center text-xs text-gray-400 dark:text-gray-500">
-              复制链接到浏览器打开
+            <p className="mt-2 text-center text-xs" style={{ color: '#ef4444' }}>
+              温馨提示：平台是海外网页，国内使用网络会延迟
             </p>
           </div>
         </div>

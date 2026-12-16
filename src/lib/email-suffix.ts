@@ -1,4 +1,4 @@
-// 邮箱后缀选项：先只放国内常用，以后加 Gmail/Outlook 只需往数组里加一项
+// 邮箱后缀选项：国内常用 + 国外及港澳台常用
 export const EMAIL_SUFFIXES = [
   '@qq.com',
   '@foxmail.com',
@@ -9,6 +9,17 @@ export const EMAIL_SUFFIXES = [
   '@sina.cn',
   '@139.com',
   '@aliyun.com',
+  '@gmail.com',
+  '@outlook.com',
+  '@hotmail.com',
+  '@live.com',
+  '@icloud.com',
+  '@yahoo.com',
+  '@yahoo.com.hk',
+  '@yahoo.com.tw',
+  '@hinet.net',
+  '@netvigator.com',
+  '@macau.ctm.net',
 ];
 
 export const DEFAULT_EMAIL_SUFFIX = '@qq.com';

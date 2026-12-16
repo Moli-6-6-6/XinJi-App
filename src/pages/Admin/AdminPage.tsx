@@ -164,7 +164,6 @@ const AdminPage: React.FC = () => {
   const location = useLocation();
   const { user, refreshUser } = useAuth();
   const {
-    unreadCount: notificationUnread,
     adminPendingCounts,
     fetchAdminPendingCounts,
   } = useNotifications();
@@ -227,8 +226,8 @@ const AdminPage: React.FC = () => {
   const [apiUrl, setApiUrl] = useState('https://api.example.com/v1');
   const [apiKey, setApiKey] = useState('');
   const [apiModel, setApiModel] = useState('');
-  const [apiTemp, setApiTemp] = useState('0.7');
-  const [apiMaxToken, setApiMaxToken] = useState('2000');
+  const [apiTemp, setApiTemp] = useState('');
+  const [apiMaxToken, setApiMaxToken] = useState('');
   const [showApiKey, setShowApiKey] = useState(false);
   const [testingConn, setTestingConn] = useState(false);
   const apiFormRef = useRef<HTMLDivElement | null>(null);
@@ -314,8 +313,8 @@ const AdminPage: React.FC = () => {
         baseUrl: it.baseUrl,
         apiKey: '',
         model: it.model,
-        temperature: '',
-        maxTokens: '',
+        temperature: it.temperature === null ? '' : String(it.temperature),
+        maxTokens: it.maxTokens === null ? '' : String(it.maxTokens),
       }));
       setApiConfigs(cfgList);
       const next: Record<ApiMode, string | null> = { basic: null, super: null, phone: null };
@@ -352,8 +351,8 @@ const AdminPage: React.FC = () => {
     setApiUrl('https://api.example.com/v1');
     setApiKey('');
     setApiModel('');
-    setApiTemp('0.7');
-    setApiMaxToken('2000');
+    setApiTemp('');
+    setApiMaxToken('');
     window.setTimeout(() => {
       apiFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, 50);
@@ -395,6 +394,9 @@ const AdminPage: React.FC = () => {
   const [orderKeyword, setOrderKeyword] = useState('');
   const [ordersLoading, setOrdersLoading] = useState(false);
   const [orderActing, setOrderActing] = useState<string | null>(null);
+  const [revokeOrderId, setRevokeOrderId] = useState<string | null>(null);
+  const [revokeReason, setRevokeReason] = useState('');
+  const [revokeActing, setRevokeActing] = useState(false);
 
   const loadAdminOrders = useCallback(async () => {
     setOrdersLoading(true);
@@ -496,18 +498,46 @@ const AdminPage: React.FC = () => {
     }
   };
 
-  const loadUsers = useCallback(async () => {
-    setUsersLoading(true);
+  const handleRevokeOrder = async () => {
+    if (!revokeOrderId || revokeActing) return;
+    const reason = revokeReason.trim();
+    if (!reason) {
+      toast.error('请输入撤销理由');
+      return;
+    }
+    setRevokeActing(true);
+    try {
+      const res = await fetch(`/api/admin/orders/${encodeURIComponent(revokeOrderId)}/revoke`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ reason }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.message || '撤销失败');
+      toast.success(`已撤销订单，回收 ${Number(data.recovered || 0)} 币`);
+      setRevokeOrderId(null);
+      setRevokeReason('');
+      await loadAdminOrders();
+    } catch (err) {
+      toast.error(extractErrorMessage(err));
+    } finally {
+      setRevokeActing(false);
+    }
+  };
+
+  const loadUsers = useCallback(async (silent = false) => {
+    if (!silent) setUsersLoading(true);
     try {
       const res = await fetch('/api/admin/users', { credentials: 'same-origin' });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.message || '加载失败');
       setUsers(Array.isArray(data.items) ? (data.items as UserInfo[]) : []);
-      setSelectedUserIds([]);
+      if (!silent) setSelectedUserIds([]);
     } catch (err) {
-      toast.error(extractErrorMessage(err));
+      if (!silent) toast.error(extractErrorMessage(err));
     } finally {
-      setUsersLoading(false);
+      if (!silent) setUsersLoading(false);
     }
   }, []);
 
@@ -895,6 +925,20 @@ const AdminPage: React.FC = () => {
     return () => document.removeEventListener('visibilitychange', onVisible);
   }, [currentView, user?.role, loadCharacters]);
 
+  // 用户管理页每 30 秒静默刷新一次，让在线/离线状态及时变化（不清空勾选）
+  useEffect(() => {
+    if (user?.role !== 'admin' || currentView !== 'users') return;
+    const refresh = () => {
+      if (document.visibilityState === 'visible') void loadUsers(true);
+    };
+    const timer = window.setInterval(refresh, 30_000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [currentView, user?.role, loadUsers]);
+
   useEffect(() => {
     if (user?.role !== 'admin') return;
     const total = unread.recharge + unread.feedback + unread.users + unread.characters;
@@ -962,7 +1006,7 @@ const AdminPage: React.FC = () => {
     { key: 'characters', icon: <Sparkles className="w-5 h-5" />, title: '角色管理', desc: '上下架与编辑角色', unreadKey: 'characters' },
     { key: 'boost', icon: <Activity className="w-5 h-5" />, title: '展示数据', desc: '虚拟浏览 / 点赞 / 粉丝' },
     { key: 'feedback', icon: <MessageSquare className="w-5 h-5" />, title: '反馈处理', desc: '处理用户反馈', badge: adminPendingCounts.feedbacks },
-    { key: 'announcement', icon: <Megaphone className="w-5 h-5" />, title: '官方通知', desc: '发布置顶 / 通知 / 活动', badge: notificationUnread },
+    { key: 'announcement', icon: <Megaphone className="w-5 h-5" />, title: '官方通知', desc: '发布置顶 / 通知 / 活动' },
     { key: 'banner', icon: <ScrollText className="w-5 h-5" />, title: '横幅弹幕', desc: '首页 / 社区滚动条' },
     { key: 'api', icon: <Settings className="w-5 h-5" />, title: 'API 设置', desc: '配置模型与接口' },
     { key: 'qr', icon: <QrCode className="w-5 h-5" />, title: '收款码设置', desc: '微信/支付宝收款码' },
@@ -1266,7 +1310,17 @@ const AdminPage: React.FC = () => {
     }
   };
 
+  const handleToggleFeedback = (f: Feedback) => {
+    if (expandedFeedbackId === f.id) {
+      setExpandedFeedbackId(null);
+      return;
+    }
+    setExpandedFeedbackId(f.id);
+    setReplyText(f.reply || '');
+  };
+
   const handleReplyFeedback = async (id: string, status: 'replied' | 'closed') => {
+    if (replyActing) return;
     if (!replyText.trim()) {
       toast.error('请输入回复内容');
       return;
@@ -1479,6 +1533,16 @@ const AdminPage: React.FC = () => {
       toast.error('请填写模型名');
       return;
     }
+    const tempValue = apiTemp.trim() === '' ? null : Number(apiTemp);
+    const maxTokenValue = apiMaxToken.trim() === '' ? null : Number(apiMaxToken);
+    if (tempValue !== null && (!Number.isFinite(tempValue) || tempValue < 0 || tempValue > 1.2)) {
+      toast.error('温度需在 0~1.2 之间，留空则自动');
+      return;
+    }
+    if (maxTokenValue !== null && (!Number.isFinite(maxTokenValue) || maxTokenValue < 1 || maxTokenValue > 2048)) {
+      toast.error('最大 Token 需在 1~2048 之间，留空则自动');
+      return;
+    }
     try {
       if (editingId) {
         await modelProviderApi.update(editingId, {
@@ -1486,6 +1550,8 @@ const AdminPage: React.FC = () => {
           baseUrl: apiUrl.trim(),
           apiKey: apiKey.trim() || undefined,
           model: apiModel.trim(),
+          temperature: tempValue,
+          maxTokens: maxTokenValue === null ? null : Math.round(maxTokenValue),
         });
       } else {
         await modelProviderApi.create({
@@ -1494,6 +1560,8 @@ const AdminPage: React.FC = () => {
           baseUrl: apiUrl.trim(),
           apiKey: apiKey.trim(),
           model: apiModel.trim(),
+          temperature: tempValue,
+          maxTokens: maxTokenValue === null ? null : Math.round(maxTokenValue),
         });
       }
       setEditingId(null);
@@ -1513,6 +1581,9 @@ const AdminPage: React.FC = () => {
     const min = String(d.getMinutes()).padStart(2, '0');
     return `${d.getFullYear()}-${m}-${day} ${h}:${min}`;
   };
+
+  const isUserOnline = (lastSeenAt?: number): boolean =>
+    Boolean(lastSeenAt && Date.now() - lastSeenAt < 5 * 60 * 1000);
 
   const statusBadgeClass = (status: FeedbackStatus): string => {
     switch (status) {
@@ -1970,7 +2041,7 @@ const AdminPage: React.FC = () => {
                 {showBadge && (
                   <span
                     className="absolute top-1.5 right-1.5 min-w-[18px] h-[18px] px-1 rounded-full text-white text-[10px] font-bold flex items-center justify-center"
-                    style={{ background: 'hsl(0, 0%, 50%)' }}
+                    style={{ background: '#ef4444' }}
                   >
                     {displayCount}
                   </span>
@@ -2156,15 +2227,18 @@ const AdminPage: React.FC = () => {
                         <Copy className="w-3 h-3" />
                       </button>
                       <span
-                        className={`px-1.5 py-0.5 rounded-full text-[10px] text-white flex-shrink-0 ${
-                          u.status === 'active'
-                            ? 'bg-success'
-                            : u.status === 'banned'
-                            ? 'bg-destructive'
-                            : 'bg-warning'
+                        className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
+                          isUserOnline(u.lastSeenAt)
+                            ? 'bg-green-50 text-green-600 dark:bg-green-500/15 dark:text-green-400'
+                            : 'bg-muted text-muted-foreground dark:bg-gray-700 dark:text-gray-400'
                         }`}
                       >
-                        {USER_STATUS_LABELS[u.status]}
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            isUserOnline(u.lastSeenAt) ? 'bg-green-500' : 'bg-gray-300 dark:bg-gray-500'
+                          }`}
+                        />
+                        {isUserOnline(u.lastSeenAt) ? '在线' : '离线'}
                       </span>
                     </div>
                     <div className="mt-1 flex items-center gap-1.5">
@@ -2179,8 +2253,21 @@ const AdminPage: React.FC = () => {
                         <Copy className="w-3 h-3" />
                       </button>
                     </div>
-                    <div className="mt-0.5 text-[11px] text-muted-foreground dark:text-gray-400 truncate">
-                      余额 {u.coins} · {formatTime(u.createdAt)}
+                    <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground dark:text-gray-400">
+                      <span className="truncate">
+                        余额 {u.coins} · {formatTime(u.createdAt)}
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded-full text-[10px] text-white flex-shrink-0 ${
+                          u.status === 'active'
+                            ? 'bg-success'
+                            : u.status === 'banned'
+                            ? 'bg-destructive'
+                            : 'bg-warning'
+                        }`}
+                      >
+                        {USER_STATUS_LABELS[u.status]}
+                      </span>
                     </div>
                     {u.remark && (
                       <div className="text-[11px] text-amber-600 dark:text-amber-400 mt-0.5 truncate">
@@ -3159,6 +3246,51 @@ const AdminPage: React.FC = () => {
                     <span className="truncate">{f.userNickname}</span>
                     <span className="shrink-0">{formatTime(f.createdAt)}</span>
                   </div>
+                  {f.reply && (
+                    <div className="mt-3 rounded-lg bg-gray-50 p-3 dark:bg-gray-700/40">
+                      <div className="text-[11px] text-gray-500">
+                        管理员回复{f.repliedAt ? ` · ${formatTime(f.repliedAt)}` : ''}
+                      </div>
+                      <p className="mt-1 whitespace-pre-wrap text-sm leading-6 text-gray-700 dark:text-gray-200">
+                        {f.reply}
+                      </p>
+                    </div>
+                  )}
+                  <div className="mt-3 flex justify-end">
+                    <button
+                      onClick={() => handleToggleFeedback(f)}
+                      className="rounded-full border border-gray-200 px-3 py-1.5 text-xs font-medium text-gray-700 dark:border-white/15 dark:text-gray-200"
+                    >
+                      {expandedFeedbackId === f.id ? '收起' : f.status === 'pending' ? '回复' : '再次回复'}
+                    </button>
+                  </div>
+                  {expandedFeedbackId === f.id && (
+                    <div className="mt-3">
+                      <Textarea
+                        value={replyText}
+                        onChange={(e) => setReplyText(e.target.value)}
+                        rows={3}
+                        placeholder="输入要回复给用户的内容…"
+                        className="w-full rounded-lg border border-gray-200 bg-white p-3 text-sm dark:border-white/15 dark:bg-gray-800"
+                      />
+                      <div className="mt-2 flex gap-2">
+                        <button
+                          disabled={replyActing}
+                          onClick={() => void handleReplyFeedback(f.id, 'replied')}
+                          className="flex-1 rounded-full bg-black px-3 py-2 text-xs font-medium text-white disabled:opacity-50"
+                        >
+                          {replyActing ? '提交中…' : '回复用户'}
+                        </button>
+                        <button
+                          disabled={replyActing}
+                          onClick={() => void handleReplyFeedback(f.id, 'closed')}
+                          className="rounded-full border border-gray-200 px-3 py-2 text-xs font-medium text-gray-600 disabled:opacity-50 dark:border-white/15 dark:text-gray-300"
+                        >
+                          关闭反馈
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               ))
             )}
@@ -3419,14 +3551,14 @@ const AdminPage: React.FC = () => {
     <>
       {renderHeader('API 设置')}
       <div className="min-h-[100dvh] overflow-y-auto p-4 pb-32 space-y-4">
-        {renderApiGroup('basic', '普通模式', '日常细腻对话')}
-        {renderApiGroup('super', '超级模式', '成人向内容对话')}
+        {renderApiGroup('basic', '短文模式', '单次150字以内')}
+        {renderApiGroup('super', '长文模式', '单次200字以上')}
         {renderApiGroup('phone', '手机模式', '微信式短消息聊天')}
 
         {/* Form */}
         <div ref={apiFormRef} className="pt-2 border-t border-border">
           <h3 className="text-sm font-medium text-foreground mb-1">
-            {editingId ? '编辑配置' : '新建配置'}（{apiFormMode === 'basic' ? '普通模式' : apiFormMode === 'phone' ? '手机模式' : '超级模式'}）
+            {editingId ? '编辑配置' : '新建配置'}（{apiFormMode === 'basic' ? '短文模式' : apiFormMode === 'phone' ? '手机模式' : '长文模式'}）
           </h3>
           <p className="text-[11px] text-muted-foreground mb-3">
             每条配置只在所属模式下生效；点配置名称可修改，点上方「+ 新建配置」可新增
@@ -3467,13 +3599,16 @@ const AdminPage: React.FC = () => {
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <label className="text-sm text-foreground font-medium">温度</label>
-                <Input onFocus={scrollFieldIntoView} type="number" step="0.1" min="0" max="2" value={apiTemp} onChange={(e) => setApiTemp(e.target.value)} className="h-10 bg-white" />
+                <Input onFocus={scrollFieldIntoView} type="number" step="0.05" min="0" max="1.2" value={apiTemp} onChange={(e) => setApiTemp(e.target.value)} placeholder="留空自动" className="h-10 bg-white" />
               </div>
               <div className="space-y-1.5">
                 <label className="text-sm text-foreground font-medium">最大 Token</label>
-                <Input onFocus={scrollFieldIntoView} type="number" value={apiMaxToken} onChange={(e) => setApiMaxToken(e.target.value)} className="h-10 bg-white" />
+                <Input onFocus={scrollFieldIntoView} type="number" value={apiMaxToken} onChange={(e) => setApiMaxToken(e.target.value)} placeholder="留空自动" className="h-10 bg-white" />
               </div>
             </div>
+            <p className="text-[11px] text-muted-foreground">
+              留空则按模型自动：Flash 短文 0.8 / 长文 0.85，V4 Pro 0.9；长文 900、短文 500 token。填写后以这里为准。
+            </p>
             <button
               onClick={handleTestConnection}
               disabled={testingConn}
@@ -3635,9 +3770,13 @@ const AdminPage: React.FC = () => {
     ];
     const statusLabel: Record<string, string> = {
       pending: '待确认',
+      manual_review: '待人工审核',
       paid: '已到账',
+      expired: '已过期',
       rejected: '已驳回',
+      revoked: '已撤销',
     };
+    const revokeTarget = adminOrders.find((o) => o.id === revokeOrderId);
     return (
       <>
         {renderHeader('充值审核')}
@@ -3688,11 +3827,13 @@ const AdminPage: React.FC = () => {
                     </div>
                     <span
                       className={`shrink-0 px-2 py-0.5 rounded-full text-[11px] ${
-                        o.status === 'pending'
+                        o.status === 'pending' || o.status === 'manual_review'
                           ? 'bg-amber-100 text-amber-700'
                           : o.status === 'paid'
                             ? 'bg-emerald-100 text-emerald-700'
-                            : 'bg-gray-100 text-gray-500'
+                            : o.status === 'revoked'
+                              ? 'bg-red-100 text-red-600'
+                              : 'bg-gray-100 text-gray-500'
                       }`}
                     >
                       {statusLabel[o.status] || o.status}
@@ -3701,7 +3842,7 @@ const AdminPage: React.FC = () => {
 
                   <div className="text-xs text-muted-foreground space-y-0.5 mb-2.5">
                     <div>
-                      金额 <span className="text-red-500 font-semibold">¥{(o.amountFen / 100).toFixed(2)}</span>
+                      实付 <span className="text-red-500 font-semibold">¥{((o.payAmount || o.amountFen) / 100).toFixed(2)}</span>
                       {' · '}应发 <span className="text-amber-600 font-semibold">{o.coins}</span> 币
                     </div>
                     <div>下单时间：{formatOrderTime(o.createdAt)}</div>
@@ -3710,7 +3851,32 @@ const AdminPage: React.FC = () => {
                     <div className="text-[10px] text-gray-400">订单号：{o.id}</div>
                   </div>
 
-                  {o.status === 'pending' && (
+                  {o.status === 'revoked' && (
+                    <div className="mb-2.5 rounded-lg bg-gray-50 px-3 py-2 text-[11px] text-gray-600">
+                      <div>撤销时间：{o.revokedAt ? formatOrderTime(o.revokedAt) : '-'}</div>
+                      {o.revokeReason && (
+                        <div className="mt-0.5 whitespace-pre-wrap">撤销理由：{o.revokeReason}</div>
+                      )}
+                    </div>
+                  )}
+
+                  {o.status === 'paid' && (
+                    <div className="flex gap-2">
+                      <button
+                        onClick={() => {
+                          setRevokeOrderId(o.id);
+                          setRevokeReason('');
+                        }}
+                        disabled={orderActing === o.id}
+                        className="flex-1 h-8 rounded-full text-white text-xs font-medium disabled:opacity-50"
+                        style={{ background: '#dc2626' }}
+                      >
+                        撤销已发币
+                      </button>
+                    </div>
+                  )}
+
+                  {(o.status === 'pending' || o.status === 'manual_review') && (
                     <div className="flex gap-2">
                       <button
                         onClick={() => handleConfirmOrder(o.id)}
@@ -3736,6 +3902,56 @@ const AdminPage: React.FC = () => {
             )}
           </div>
         </div>
+
+        {revokeOrderId && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center px-4">
+            <div
+              className="absolute inset-0 bg-black/50"
+              onClick={() => {
+                if (!revokeActing) setRevokeOrderId(null);
+              }}
+            />
+            <div className="relative w-full max-w-sm rounded-2xl bg-white p-5 dark:bg-gray-800">
+              <h3 className="font-display text-lg font-bold text-primary dark:text-gray-100">
+                撤销充值订单
+              </h3>
+              <p className="mt-1 text-xs text-muted-foreground dark:text-gray-400">
+                {revokeTarget
+                  ? `用户：${revokeTarget.nickname || revokeTarget.userId} · 应发 ${revokeTarget.coins} 币`
+                  : '将回收该订单发放的共鸣币'}
+              </p>
+              <p className="mt-1 text-[11px] text-muted-foreground dark:text-gray-400">
+                撤销后会回收已发放的币，并给用户发送消息通知。
+              </p>
+              <Textarea
+                value={revokeReason}
+                onChange={(e) => setRevokeReason(e.target.value)}
+                placeholder="请输入撤销理由（会显示在用户的消息通知里）"
+                rows={3}
+                className="mt-3 w-full rounded-xl border border-border bg-background p-3 text-sm dark:border-gray-700 dark:bg-gray-700 dark:text-gray-100"
+              />
+              <div className="mt-4 flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRevokeOrderId(null)}
+                  disabled={revokeActing}
+                  className="flex-1 h-10 rounded-full bg-muted text-sm font-medium text-foreground disabled:opacity-50 dark:bg-gray-700 dark:text-gray-200"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleRevokeOrder()}
+                  disabled={revokeActing}
+                  className="flex-1 h-10 rounded-full text-sm font-medium text-white disabled:opacity-50"
+                  style={{ background: '#dc2626' }}
+                >
+                  {revokeActing ? '处理中…' : '确认撤销'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </>
     );
   };

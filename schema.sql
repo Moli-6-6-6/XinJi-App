@@ -130,7 +130,9 @@ CREATE TABLE IF NOT EXISTS chat_messages (
   chat_id TEXT NOT NULL,
   role TEXT NOT NULL,
   content TEXT NOT NULL,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  expires_at TEXT,
+  archived_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_chat_messages ON chat_messages(chat_id, created_at);
 
@@ -147,7 +149,9 @@ CREATE TABLE IF NOT EXISTS orders (
   submitted_at TEXT,
   created_at TEXT NOT NULL,
   paid_at TEXT,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  revoke_reason TEXT,
+  revoked_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status, created_at);
@@ -289,3 +293,18 @@ CREATE TABLE IF NOT EXISTS lottery_records (
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_lottery_records_user ON lottery_records(user_id, id);
+
+-- 模型配置（后台 API 设置）
+CREATE TABLE IF NOT EXISTS model_providers (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  mode TEXT NOT NULL DEFAULT 'super',
+  base_url TEXT NOT NULL,
+  api_key TEXT NOT NULL,
+  model TEXT NOT NULL,
+  temperature REAL,
+  max_tokens INTEGER,
+  is_active INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);

@@ -26,6 +26,7 @@ import {
 import { toast } from 'sonner';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@client/src/contexts/AuthContext';
+import { useNotifications } from '@client/src/contexts/NotificationContext';
 import { cn } from '@client/src/lib/utils';
 import { characterApi } from '@client/src/api/index';
 import InstallApp from '@client/src/components/InstallApp';
@@ -245,11 +246,12 @@ const MenuRow: React.FC<MenuRowProps> = ({
     {rightBadge && (
       <span
         className={cn(
-          'rounded-full px-1.5 py-0.5 text-[10px] font-semibold',
-          badgeColor === 'amber'
-            ? 'bg-amber-100 text-amber-700'
-            : 'bg-red-100 text-red-600',
+          'shrink-0 rounded-full text-[10px] font-semibold',
+          badgeColor === 'red'
+            ? 'flex h-5 min-w-[20px] items-center justify-center px-1.5 font-bold text-white'
+            : 'bg-amber-100 px-1.5 py-0.5 text-amber-700',
         )}
+        style={badgeColor === 'red' ? { backgroundColor: '#ef4444' } : undefined}
       >
         {rightBadge}
       </span>
@@ -269,16 +271,22 @@ interface MenuSectionProps {
   balance: number;
   themeLabel: string;
   languageLabel: string;
+  notificationUnread: number;
+  adminPending: number;
   onNav: (path: string) => void;
   onOpenTheme: () => void;
   onOpenLanguage: () => void;
 }
+
+const formatBadgeCount = (n: number): string => (n > 99 ? '99+' : String(n));
 
 const MenuSection: React.FC<MenuSectionProps> = ({
   isAdmin,
   balance,
   themeLabel,
   languageLabel,
+  notificationUnread,
+  adminPending,
   onNav,
   onOpenTheme,
   onOpenLanguage,
@@ -322,6 +330,8 @@ const MenuSection: React.FC<MenuSectionProps> = ({
       icon={<Bell className="h-4 w-4" />}
       label="消息通知"
       onClick={() => onNav('/announcements')}
+      rightBadge={notificationUnread > 0 ? formatBadgeCount(notificationUnread) : undefined}
+      badgeColor="red"
     />
     <div className="h-px bg-gray-50 dark:bg-white/5" />
     <MenuRow
@@ -337,7 +347,8 @@ const MenuSection: React.FC<MenuSectionProps> = ({
           icon={<Shield className="h-4 w-4" />}
           label="后台管理"
           onClick={() => onNav('/admin')}
-          rightBadge="管理员"
+          rightBadge={adminPending > 0 ? formatBadgeCount(adminPending) : undefined}
+          badgeColor="red"
         />
       </>
     )}
@@ -654,6 +665,13 @@ const ProfilePage: React.FC = () => {
 
   // 关键：从 AuthContext 读取角色判断是否为管理员
   const isAdmin = user?.role === 'admin';
+  const { unreadCount, fetchNotifications, adminPendingCounts, fetchAdminPendingCounts } = useNotifications();
+
+  useEffect(() => {
+    if (!user) return;
+    void fetchNotifications().catch(() => {});
+    if (user.role === 'admin') void fetchAdminPendingCounts().catch(() => {});
+  }, [user?.id, user?.role, fetchNotifications, fetchAdminPendingCounts]);
 
   if (!user) {
     return <Navigate to="/login" replace />;
@@ -676,6 +694,8 @@ const ProfilePage: React.FC = () => {
           balance={user?.coins ?? MOCK_USER.coins}
           themeLabel={theme === 'light' ? '纯白' : '纯黑'}
           languageLabel="简体中文"
+          notificationUnread={unreadCount}
+          adminPending={adminPendingCounts.orders + adminPendingCounts.feedbacks}
           onNav={navigate}
           onOpenTheme={() => setThemeModalOpen(true)}
           onOpenLanguage={() => toast.info('多语言功能正在开发中，敬请期待～')}

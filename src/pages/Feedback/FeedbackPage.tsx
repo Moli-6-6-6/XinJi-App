@@ -22,7 +22,6 @@ const FeedbackPage: React.FC = () => {
   const { fetchNotifications } = useNotifications();
   const [type, setType] = useState(FEEDBACK_TYPES[0].label);
   const [content, setContent] = useState('');
-  const [contact, setContact] = useState('');
   const [history, setHistory] = useState<Feedback[]>([]);
   const [submitting, setSubmitting] = useState(false);
 
@@ -57,12 +56,10 @@ const FeedbackPage: React.FC = () => {
     try {
       const res = await feedbackApi.submit({
         content: content.trim(),
-        contact: contact.trim(),
         feedbackType: FEEDBACK_TYPES.find((item) => item.label === type)?.value || 'other',
       });
       setHistory((prev) => [res.feedback, ...prev]);
       setContent('');
-      setContact('');
       showToast('反馈提交成功');
       void fetchNotifications().catch(() => {});
     } catch (err) {
@@ -137,17 +134,6 @@ const FeedbackPage: React.FC = () => {
             />
           </div>
 
-          {/* 联系方式 */}
-          <div className="mt-4">
-            <label className="text-xs text-gray-600 dark:text-gray-400">联系方式（主页ID）</label>
-            <input
-              value={contact}
-              onChange={(e) => setContact(e.target.value)}
-              placeholder="请在主页复制ID，方便我们联系您"
-              className="mt-1.5 w-full rounded-xl border border-gray-100 dark:border-gray-700 bg-gray-50 dark:bg-gray-700 px-3 py-2.5 text-sm text-gray-900 dark:text-gray-100 placeholder:text-gray-400 dark:placeholder:text-gray-500 focus:outline-none"
-            />
-          </div>
-
           {/* 提交按钮 */}
           <button
             onClick={() => void handleSubmit()}
@@ -182,6 +168,14 @@ const FeedbackPage: React.FC = () => {
                     {new Date(item.createdAt).toLocaleDateString('zh-CN')}
                   </span>
                 </div>
+                {item.reply && (
+                  <div className="mt-2.5 rounded-xl bg-gray-50 p-2.5 dark:bg-gray-700/40">
+                    <p className="text-[11px] text-gray-500 dark:text-gray-400">管理员回复</p>
+                    <p className="mt-1 whitespace-pre-wrap text-sm leading-6 text-gray-700 dark:text-gray-200">
+                      {item.reply}
+                    </p>
+                  </div>
+                )}
               </div>
               {idx < history.length - 1 && <div className="h-2.5" />}
             </li>

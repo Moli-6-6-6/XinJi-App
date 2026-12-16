@@ -143,7 +143,6 @@ const formatTime = (updatedAt: UpdatedAt): string => {
 const ChatHistoryPage: React.FC = () => {
   const navigate = useNavigate();
   const { user } = useAuth();
-  const isAdmin = user?.role === 'admin';
   const [keyword, setKeyword] = useState('');
   const [channel, setChannel] = useState<'chat' | 'phone'>('chat');
   const [chats, setChats] = useState<ChatItem[]>([]);
@@ -230,8 +229,7 @@ const ChatHistoryPage: React.FC = () => {
     <div className="min-h-screen bg-white dark:bg-gray-900">
       {/* 搜索框 */}
       <header className="sticky top-0 z-20 bg-white dark:bg-gray-900 px-3 pb-2.5 pt-3">
-        {isAdmin && (
-          <div className="mb-2 grid grid-cols-2 gap-1 rounded-full bg-gray-100 p-1 dark:bg-gray-800">
+        <div className="mb-2 grid grid-cols-2 gap-1 rounded-full bg-gray-100 p-1 dark:bg-gray-800">
           <button
             type="button"
             onClick={() => setChannel('chat')}
@@ -251,7 +249,6 @@ const ChatHistoryPage: React.FC = () => {
             手机
           </button>
           </div>
-        )}
         <div className="flex h-9 items-center gap-2 rounded-full bg-gray-100 dark:bg-gray-800 px-3">
           <Search className="h-4 w-4 shrink-0 text-gray-400 dark:text-gray-500" />
           <input

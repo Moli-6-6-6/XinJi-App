@@ -1,0 +1,40 @@
+name: Build Payment Monitor APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'android-monitor/**'
+      - '.github/workflows/build-monitor.yml'
+
+env:
+  GRADLE_OPTS: -Dorg.gradle.internal.repository.max.tentatives=6 -Dorg.gradle.internal.repository.initial.backoff=5000
+
+jobs:
+  build-monitor:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build debug APK
+        working-directory: android-monitor
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: xinji-pay-monitor-debug
+          path: android-monitor/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
