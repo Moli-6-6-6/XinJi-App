@@ -56,8 +56,6 @@ const RechargePage: React.FC = () => {
   const [payTab, setPayTab] = useState<'wx' | 'zfb'>('wx');
   const [order, setOrder] = useState<OrderInfo | null>(null);
   const [creating, setCreating] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
-  const [submitted, setSubmitted] = useState(false);
   const [myOrders, setMyOrders] = useState<MyOrder[]>([]);
   const [ordersLoaded, setOrdersLoaded] = useState(false);
   const [paidDone, setPaidDone] = useState(false);
@@ -116,8 +114,7 @@ const RechargePage: React.FC = () => {
           toast.success(`充值成功，已到账 ${next.coins} 共鸣币`);
         } else if (next.status !== order.status) {
           setOrder(next);
-          if (next.status === 'manual_review') setSubmitted(true);
-          if (next.status === 'expired') toast.info('订单已过期；如已付款，请提交人工审核');
+          if (next.status === 'expired') toast.info('订单已超时自动取消，请重新选择套餐下单');
           if (next.status === 'rejected') toast.error('订单已被驳回，如有疑问请联系管理员');
         }
       } catch {
@@ -147,7 +144,6 @@ const RechargePage: React.FC = () => {
     if (creating) return;
     setCreating(true);
     setPaidDone(false);
-    setSubmitted(false);
     setClock(Date.now());
     try {
       const res = await fetch('/api/orders', {
@@ -158,6 +154,7 @@ const RechargePage: React.FC = () => {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.message || '创建订单失败');
+      setClock(Date.now());
       setOrder(data.order as OrderInfo);
       if (data.wxQr) setWxQr(String(data.wxQr));
       if (data.zfbQr) setZfbQr(String(data.zfbQr));
@@ -165,28 +162,6 @@ const RechargePage: React.FC = () => {
       toast.error(err instanceof Error ? err.message : '创建订单失败，请重试');
     } finally {
       setCreating(false);
-    }
-  };
-
-  const handleSubmitted = async () => {
-    if (!order?.id || submitting || submitted) return;
-    setSubmitting(true);
-    try {
-      const res = await fetch(`/api/orders/${encodeURIComponent(order.id)}/submit`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
-        body: JSON.stringify({}),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data?.message || '提交失败');
-      setOrder({ ...order, status: 'manual_review' });
-      setSubmitted(true);
-      toast.success('已提交人工审核，请等待管理员确认');
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : '提交失败，请重试');
-    } finally {
-      setSubmitting(false);
     }
   };
 
@@ -209,6 +184,22 @@ const RechargePage: React.FC = () => {
     ? Math.max(0, Math.ceil((new Date(order.expiresAt).getTime() - clock) / 1000))
     : 0;
   const countdownText = `${String(Math.floor(remainingSeconds / 60)).padStart(2, '0')}:${String(remainingSeconds % 60).padStart(2, '0')}`;
+
+  // 倒计时归零立即切换为过期界面并停止轮询，再通知后端释放同金额档位锁。
+  useEffect(() => {
+    if (!order?.id || order.status !== 'pending' || !order.expiresAt) return;
+    const expiresAt = new Date(order.expiresAt).getTime();
+    if (!Number.isFinite(expiresAt) || expiresAt > clock) return;
+    const orderId = order.id;
+    setOrder((current) => current?.id === orderId ? { ...current, status: 'expired' } : current);
+    toast.info('订单已超时自动取消，请重新选择套餐下单');
+    void fetch('/api/pay/cancel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ orderId }),
+    }).catch(() => {});
+  }, [order, clock]);
 
   return (
     <div className="h-full overflow-y-auto bg-white pb-10 dark:bg-gray-900">
@@ -373,15 +364,8 @@ const RechargePage: React.FC = () => {
               <p className="py-6 text-center text-xs text-gray-400">管理员撤销了这笔充值订单，如有疑问请联系客服</p>
             ) : order.status === 'expired' ? (
               <div className="py-4 text-center">
-                <p className="text-sm text-gray-600 dark:text-gray-300">订单已过期，未付款请关闭后重新选择套餐</p>
-                <p className="mt-2 text-xs leading-5 text-gray-400">如果已经支付 ¥{paidAmount}，请提交人工审核，不要重复付款</p>
-                <button
-                  onClick={handleSubmitted}
-                  disabled={submitting || submitted}
-                  className="mt-4 w-full rounded-full bg-rose-500 py-3 text-sm font-semibold text-white disabled:opacity-60"
-                >
-                  {submitted ? '已提交，等待管理员确认' : submitting ? '提交中…' : '我已支付，提交人工审核'}
-                </button>
+                <p className="text-sm text-gray-600 dark:text-gray-300">订单已超时自动取消，请重新选择套餐下单</p>
+                <p className="mt-2 text-xs leading-5 text-gray-400">如果已经支付 ¥{paidAmount}，请联系管理员处理，不要重复付款</p>
               </div>
             ) : (
               <>
@@ -397,7 +381,7 @@ const RechargePage: React.FC = () => {
                 </div>
 
                 <div className="mt-3 rounded-xl bg-red-50 px-3 py-2.5 text-center dark:bg-red-500/10">
-                  <p className="text-xs font-bold leading-5 text-red-500">请务必支付精确金额 ¥{paidAmount}，多付/少付无法自动到账</p>
+                  <p className="text-xs font-bold leading-5 text-red-500">支付成功后系统会自动识别到账</p>
                   {order.status === 'pending' && (
                     <p className="mt-1 text-[11px] text-red-400">支付剩余时间 {countdownText}</p>
                   )}
@@ -437,16 +421,9 @@ const RechargePage: React.FC = () => {
                 </div>
 
                 <p className="mt-2 text-center text-[11px] leading-5 text-gray-400">
-                  支付成功后系统自动识别并到账；长时间未到账时，可提交人工审核
+                  如果付款后长时间未到账，请联系管理员处理
                 </p>
 
-                <button
-                  onClick={handleSubmitted}
-                  disabled={submitting || submitted || order.status === 'manual_review'}
-                  className="mt-3 w-full rounded-full bg-rose-500 py-3 text-sm font-semibold text-white disabled:opacity-60"
-                >
-                  {submitted || order.status === 'manual_review' ? '已提交，等待管理员确认' : submitting ? '提交中…' : '我已支付，提交人工审核'}
-                </button>
                 <p className="mt-2 text-center text-[11px] text-gray-400">页面会自动检测到账，不用手动刷新</p>
               </>
             )}

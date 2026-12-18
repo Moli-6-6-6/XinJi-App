@@ -78,8 +78,15 @@ const readHistory = (): ChatItem[] => {
 };
 
 /** 把消息里的标记转成中文预览，避免列表里出现 [[gift]]xxx 这种原始串 */
-const readablePreview = (raw: string): string =>
-  String(raw || '')
+const readablePreview = (raw: string): string => {
+  const text = String(raw || '');
+  if (
+    text.includes('【前情提要】') ||
+    /^【(记忆摘要|对话摘要|聊天摘要)】/.test(text.trim())
+  ) {
+    return '';
+  }
+  return text
     .replace(/^\[\[transfer\]\]([^|]*)\|?(.*)$/, (_s, amt, note) => `[转账] ¥${amt}${note ? `（${note}）` : ''}`)
     .replace(/^\[\[gift\]\][^|]*\|?(\d+)$/, (_s, amt) => `[转账] ¥${amt}`)
     .replace(/^\[\[receive\]\](\d+)$/, (_s, amt) => `[收款] ¥${amt}`)
@@ -87,6 +94,7 @@ const readablePreview = (raw: string): string =>
     .replace(/^\[\[file\]\]([^|]*)\|?(.*)$/, (_s, name, size) => (size === '链接' ? `[链接] ${name}` : `[文件] ${name}`))
     .replace(/^\[\[notice\]\](.*)$/, (_s, text) => text)
     .replace(/\|\|/g, ' ');
+};
 
 const loadChats = async (channel: 'chat' | 'phone' = 'chat'): Promise<ChatItem[]> => {
   try {

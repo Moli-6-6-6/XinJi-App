@@ -110,6 +110,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        MonitorForegroundService.ensureRunning(this)
         refreshPage()
         handler.removeCallbacks(refreshTask)
         handler.postDelayed(refreshTask, 2000)
@@ -186,14 +187,41 @@ class MainActivity : Activity() {
     }
 
     private fun testParser() {
-        val samples = listOf("微信：成功收款¥12.34", "支付宝到账0.08元", "二维码收款 6.66")
-        val actual = samples.map(PaymentParser::extractAmount)
-        val passed = actual == listOf(1234, 8, 666)
+        // 真实单笔收款：必须能通过过滤并解析出金额
+        val paymentSamples = listOf(
+            "微信支付收款 1.00元" to 100,
+            "收款成功，已存入经营账户 ¥12.34" to 1234,
+            "二维码收款 6.66" to 666,
+            "支付宝到账0.08元" to 8
+        )
+        val actual = paymentSamples.map { (raw, _) ->
+            if (PaymentParser.isSinglePaymentNotification(raw)) PaymentParser.extractAmount(raw) else null
+        }
+        val paymentsOk = actual == paymentSamples.map { it.second }
+
+        // 汇总 / 日报 / 营销类通知：必须被过滤且解析不出金额
+        val summarySamples = listOf(
+            "经营收款日报 12月18日 09:37 昨日收款3笔，总计 ¥3.00",
+            "经营账本 今日收款 12 笔 共 120.00 元",
+            "收款助手提醒：提现免费额度已更新",
+            "经营分析 周报 全部报表 汇总"
+        )
+        val summariesIgnored = summarySamples.all {
+            PaymentParser.summaryReason(it) != null &&
+                !PaymentParser.isSinglePaymentNotification(it) &&
+                PaymentParser.extractAmount(it) == null
+        }
+
+        val passed = paymentsOk && summariesIgnored
         MonitorStore.addLog(
             this,
             "测试",
-            if (passed) 1234 else 0,
-            if (passed) "三种金额格式均解析通过，未发送网络请求" else "解析测试失败：$actual"
+            if (paymentsOk) 100 else 0,
+            if (passed) {
+                "单笔收款解析通过（${paymentSamples.size} 条），汇总/日报类已全部过滤（${summarySamples.size} 条），未发送任何网络请求"
+            } else {
+                "解析测试失败：单笔=$actual，汇总过滤=${if (summariesIgnored) "通过" else "失败"}"
+            }
         )
         refreshPage()
         Toast.makeText(this, if (passed) "金额解析测试通过" else "金额解析测试失败", Toast.LENGTH_SHORT).show()

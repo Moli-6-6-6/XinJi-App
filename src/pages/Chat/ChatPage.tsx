@@ -327,12 +327,37 @@ function updateChatHistory(item: ChatHistoryItem): void {
   }
 }
 
+function isHiddenMemoryMessage(message: { role: string; content: string }): boolean {
+  const content = String(message?.content || '').trim();
+  return (
+    message?.role === 'system' ||
+    content.includes('【前情提要】') ||
+    /^【(记忆摘要|对话摘要|聊天摘要)】/.test(content)
+  );
+}
+
+function visibleChatMessages(messages: ChatMessage[]): ChatMessage[] {
+  return messages.filter((message) => !isHiddenMemoryMessage(message));
+}
+
+function mergeChatMessages(remote: ChatMessage[], local: ChatMessage[]): ChatMessage[] {
+  const byId = new Map<string, ChatMessage>();
+  // 本地同ID消息可能是尚未防抖回写的新回复，优先保留其最新内容。
+  for (const message of [...remote, ...local]) {
+    if (!isHiddenMemoryMessage(message)) byId.set(message.id, message);
+  }
+  return Array.from(byId.values()).sort((a, b) => {
+    const time = String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
+    return time || a.id.localeCompare(b.id);
+  });
+}
+
 function loadMessagesFromStorage(characterId: string): ChatMessage[] {
   try {
     const raw = localStorage.getItem(getStorageKey(characterId));
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    return Array.isArray(parsed) ? visibleChatMessages(parsed) : [];
   } catch {
     return [];
   }
@@ -353,7 +378,7 @@ async function loadMessagesFromServer(characterId: string): Promise<ChatMessage[
     });
     if (!res.ok) return [];
     const data: any = await res.json();
-    return Array.isArray(data.messages) ? (data.messages as ChatMessage[]) : [];
+    return Array.isArray(data.messages) ? visibleChatMessages(data.messages as ChatMessage[]) : [];
   } catch {
     return [];
   }
@@ -364,13 +389,14 @@ const syncTimers: Record<string, number> = {};
 function scheduleServerSync(characterId: string, msgs: ChatMessage[]): void {
   try {
     if (typeof window === 'undefined') return;
+    const visible = visibleChatMessages(msgs);
     window.clearTimeout(syncTimers[characterId]);
     syncTimers[characterId] = window.setTimeout(() => {
       void fetch(`/api/chats/${encodeURIComponent(characterId)}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
-        body: JSON.stringify({ messages: msgs, ...chatMeta }),
+        body: JSON.stringify({ messages: visible, ...chatMeta }),
       }).catch(() => {});
     }, 700);
   } catch {
@@ -379,12 +405,42 @@ function scheduleServerSync(characterId: string, msgs: ChatMessage[]): void {
 }
 
 function saveMessagesToStorage(characterId: string, msgs: ChatMessage[]): void {
+  const visible = visibleChatMessages(msgs);
   try {
-    localStorage.setItem(getStorageKey(characterId), JSON.stringify(msgs));
+    localStorage.setItem(getStorageKey(characterId), JSON.stringify(visible));
   } catch {
     // ignore
   }
-  scheduleServerSync(characterId, msgs);
+  scheduleServerSync(characterId, visible);
+}
+
+/**
+ * 每轮篇幅要求曾经只拼在当轮请求里，下一轮重放历史时又丢失，导致上一轮
+ * user 消息从中间开始不一致。把这轮实际发送的文本随消息保存在本地，重放时
+ * 原样使用；气泡仍只展示 content。
+ */
+function buildReplyLengthHint(
+  content: string,
+  historyMessages: ChatMessage[],
+  mode: 'basic' | 'thinking',
+): string {
+  const recentText = [content, ...historyMessages.filter((m) => !isHiddenMemoryMessage(m)).slice(-3).map((m) => m.content)].join('\n');
+  const isIntimateScene = /(抱|亲|吻|舌|咬|舔|脱|摸|胸|腿根|大腿|腿间|腰窝|臀|穴|鸡巴|奶子|床上|一起睡|陪我睡|湿|硬|顶进|要你|还要|想你|黏)/.test(recentText);
+  const isShortInput = content.trim().length <= 2;
+  const formatHint = '（格式：动作、心理、环境写在（）内，统一用全角括号；括号外只写台词，不能出现叙述性文字；台词不加引号；台词和动作不换行；同一场戏不分段，只有换场景时才空行，最多两段。）';
+  return (
+    mode === 'thinking'
+      ? isShortInput
+        ? `（本轮篇幅：极短输入。写 1~2 处动作（括号内），可带 1~2 句台词，60~120 字，不要硬凑；句子必须完整。历史里的长回复是旧版本，不要模仿它们的长度。）`
+        : isIntimateScene
+          ? `（本轮篇幅：亲密场景。动作 3 处（括号内），每处 40~50 字，写具体到触感、力度、位置，不许一句带过；台词 2~4 处，长短随情绪，其中至少一句台词长到 40 字以上，可连续说多句，不要每条都差不多短；整段至少 240 字，目标 240~300 字，最多 300 字。最后停在动作或一句陈述上，但句子必须完整。历史里的长回复是旧版本，不要模仿它们的长度。）`
+          : `（本轮篇幅：日常场景。动作 2~3 处（括号内），每处 30~45 字，写具体到触感、力度、位置，不许一句带过；台词 2~4 处，长短随情绪，其中至少一句台词连说 2 句以上或长到 30 字以上，不要每条都差不多短；整段至少 150 字，目标 150~200 字，最多 300 字。最后停在动作或一句陈述上，但句子必须完整。历史里的长回复是旧版本，不要模仿它们的长度。）`
+      : isShortInput
+        ? `（本轮篇幅：极短输入。写 1 处动作（括号内），可带 1 句台词，40~70 字，不要硬凑；句子必须完整。历史里的长回复是旧版本，不要模仿它们的长度。）`
+        : isIntimateScene
+          ? `（本轮篇幅：亲密场景。动作 2~3 处（括号内），每处 20~25 字；台词 2~3 处，长短随情绪，其中至少一句台词 20 字以上，可连续说多句；整段至少 90 字，目标 90~110 字，最多 110 字。最后停在动作或一句陈述上，但句子必须完整。历史里的长回复是旧版本，不要模仿它们的长度。）`
+          : `（本轮篇幅：日常场景。动作 2 处（括号内），每处 20~25 字；台词 1~2 处，长短随情绪，其中至少一句台词 15 字以上，可连续说多句；整段至少 60 字，目标 60~80 字，最多 110 字。最后停在动作或一句陈述上，但句子必须完整。历史里的长回复是旧版本，不要模仿它们的长度。）`
+  ) + formatHint;
 }
 
 const ChatPage: React.FC = () => {
@@ -573,9 +629,11 @@ const ChatPage: React.FC = () => {
       try {
         if (user) {
           const remote = await loadMessagesFromServer(characterId);
-          if (!cancelled && remote.length > 0) {
-            setMessages(remote);
-            setShowIntro(false);
+          const local = loadMessagesFromStorage(characterId);
+          if (!cancelled) {
+            const merged = mergeChatMessages(remote, local);
+            setMessages(merged);
+            if (merged.length > 0) setShowIntro(false);
           }
         }
       } catch {
@@ -943,22 +1001,6 @@ const ChatPage: React.FC = () => {
     return parts.join('\n');
   };
 
-  const TOKEN_LIMIT_KEYWORDS = [
-    'token limit exceeded',
-    'context length',
-    'context_window',
-    'maximum context',
-    '4097',
-    'context_length_exceeded',
-    'prompt is too long',
-    'too many tokens',
-  ];
-
-  const isTokenLimitError = (errMsg: string): boolean => {
-    const lower = errMsg.toLowerCase();
-    return TOKEN_LIMIT_KEYWORDS.some((kw: string) => lower.includes(kw));
-  };
-
   const callChatApi = async (
     content: string,
     char: Character,
@@ -1019,35 +1061,19 @@ const ChatPage: React.FC = () => {
     .filter(Boolean)
     .join('\n');
 
-  // 篇幅：字数只在 lengthHint 定义；动作写够 + 台词长短自由，避免等长短句。
-  // 场景只看当前输入和最近三条，避免旧剧情把日常一直带成长篇。
-  const recentText = [content, ...historyMessages.slice(-3).map((m) => m.content)].join('\n');
-  const isIntimateScene = /(抱|亲|吻|舌|咬|舔|脱|摸|胸|腿根|大腿|腿间|腰窝|臀|穴|鸡巴|奶子|床上|一起睡|陪我睡|湿|硬|顶进|要你|还要|想你|黏)/.test(recentText);
-  const isShortInput = content.trim().length <= 2;
-  const formatHint = '（格式：动作、心理、环境写在（）内，统一用全角括号；括号外只写台词，不能出现叙述性文字；台词不加引号；台词和动作不换行；同一场戏不分段，只有换场景时才空行，最多两段。）';
-  const lengthHint = (
-    chatMode === 'thinking'
-      ? isShortInput
-        ? `（本轮篇幅：极短输入。写 1~2 处动作（括号内），可带 1~2 句台词，60~120 字，不要硬凑；句子必须完整。历史里的长回复是旧版本，不要模仿它们的长度。）`
-        : isIntimateScene
-          ? `（本轮篇幅：亲密场景。动作 3 处（括号内），每处 40~50 字，写具体到触感、力度、位置，不许一句带过；台词 2~4 处，长短随情绪，其中至少一句台词长到 40 字以上，可连续说多句，不要每条都差不多短；整段至少 240 字，目标 240~300 字，最多 300 字。最后停在动作或一句陈述上，但句子必须完整。历史里的长回复是旧版本，不要模仿它们的长度。）`
-          : `（本轮篇幅：日常场景。动作 2~3 处（括号内），每处 30~45 字，写具体到触感、力度、位置，不许一句带过；台词 2~4 处，长短随情绪，其中至少一句台词连说 2 句以上或长到 30 字以上，不要每条都差不多短；整段至少 150 字，目标 150~200 字，最多 300 字。最后停在动作或一句陈述上，但句子必须完整。历史里的长回复是旧版本，不要模仿它们的长度。）`
-      : isShortInput
-        ? `（本轮篇幅：极短输入。写 1 处动作（括号内），可带 1 句台词，40~70 字，不要硬凑；句子必须完整。历史里的长回复是旧版本，不要模仿它们的长度。）`
-        : isIntimateScene
-          ? `（本轮篇幅：亲密场景。动作 2~3 处（括号内），每处 20~25 字；台词 2~3 处，长短随情绪，其中至少一句台词 20 字以上，可连续说多句；整段至少 90 字，目标 90~110 字，最多 110 字。最后停在动作或一句陈述上，但句子必须完整。历史里的长回复是旧版本，不要模仿它们的长度。）`
-          : `（本轮篇幅：日常场景。动作 2 处（括号内），每处 20~25 字；台词 1~2 处，长短随情绪，其中至少一句台词 15 字以上，可连续说多句；整段至少 60 字，目标 60~80 字，最多 110 字。最后停在动作或一句陈述上，但句子必须完整。历史里的长回复是旧版本，不要模仿它们的长度。）`
-  ) + formatHint;
-
-  const messages: { role: 'system' | 'user' | 'assistant'; content: string; createdAt?: string }[] = [
+  const includeLengthHint = !isRewriteRequest && !opts?.noLengthHint;
+  const lengthHint = includeLengthHint ? buildReplyLengthHint(content, historyMessages, chatMode) : '';
+  const messages: { id?: string; role: 'system' | 'user' | 'assistant'; content: string; createdAt?: string }[] = [
     { role: 'system', content: systemPrompt },
-    ...historyMessages.map((m: ChatMessage) => ({
+    ...historyMessages.filter((m) => !isHiddenMemoryMessage(m)).map((m: ChatMessage) => ({
+      id: m.id,
       role: m.role === 'assistant' ? ('assistant' as const) : ('user' as const),
-      content: m.content,
-      // 仅用于后端按摘要时间过滤旧对话，发给大模型前会被剥掉
+      // 重放上一轮真实请求文本（含该轮篇幅指令）；气泡仍显示 m.content。
+      content: m.role === 'user' ? (m.apiContent || m.content) : m.content,
+      // id / createdAt 仅供后端按完整轮次归档边界过滤，发给大模型前会被剥掉
       createdAt: m.createdAt,
     })),
-    { role: 'user', content: isRewriteRequest || opts?.noLengthHint ? content : `${content}\n\n${lengthHint}` },
+    { role: 'user', content: includeLengthHint ? `${content}\n\n${lengthHint}` : content },
   ];
 
     const temperature = chatMode === 'thinking' ? 0.9 : 0.7;
@@ -1187,16 +1213,8 @@ const ChatPage: React.FC = () => {
     historyMessages: ChatMessage[],
     onStream?: (content: string) => void,
   ): Promise<string> => {
-    try {
-      return await callChatApi(content, char, historyMessages, onStream);
-    } catch (err) {
-      const errMsg = err instanceof Error ? err.message : String(err);
-      if (isTokenLimitError(errMsg)) {
-        // 不再本地裁剪：任何固定条数截断都会让前缀每轮漂移，彻底破坏缓存
-        toast.info('上下文较长，系统正在自动压缩，请稍后再试');
-      }
-      throw err;
-    }
+    // 上下文超长由后端完成一次完整轮次压缩和重试，前端不裁剪也不显示摘要提示。
+    return callChatApi(content, char, historyMessages, onStream);
   };
 
   const doExport = async () => {
@@ -1216,10 +1234,11 @@ const ChatPage: React.FC = () => {
         return;
       }
 
-      const rows: Array<{ role: string; content: string; createdAt: string }> =
+      const exportSource: Array<{ role: string; content: string; createdAt: string }> =
         Array.isArray(data.messages) && data.messages.length
           ? data.messages
           : messages.map((m) => ({ role: m.role, content: m.content, createdAt: m.createdAt }));
+      const rows = exportSource.filter((m) => !isHiddenMemoryMessage(m));
       const charName = character?.name || '角色';
       const userName = user?.nickname || '我';
 
@@ -1351,11 +1370,13 @@ const ChatPage: React.FC = () => {
     setInputValue('');
     setShowIntro(false);
 
+    const apiContent = `${content}\n\n${buildReplyLengthHint(content, messages, chatMode)}`;
     const userMessage: ChatMessage = {
       id: `msg-${Date.now()}`,
       conversationId: characterId,
       role: 'user',
       content,
+      apiContent,
       createdAt: new Date().toISOString(),
     };
 
@@ -1827,10 +1848,11 @@ const ChatPage: React.FC = () => {
       // 顺便把历史列表里的"最后一句"同步成本轮之前的最后一条，避免列表还显示已撤回的回复
       if (character) {
         try {
+          const visibleNext = visibleChatMessages(next);
           updateChatHistory({
             characterId,
             characterName: character.name,
-            lastMessage: next.length > 0 ? next[next.length - 1].content : (character.opening || ''),
+            lastMessage: visibleNext.length > 0 ? visibleNext[visibleNext.length - 1].content : (character.opening || ''),
             updatedAt: new Date().toISOString(),
             gradientFrom: character.gradientFrom,
             gradientTo: character.gradientTo,
@@ -1924,8 +1946,9 @@ const ChatPage: React.FC = () => {
   // 回溯后可能出现「只有 AI 回复、没有对应提问」的孤儿消息，渲染时从第一条用户消息开始显示
   // 注意：这个 hook 必须放在 loading / character 的提前 return 之前，否则 hooks 数量会变
   const displayMessages = useMemo(() => {
-    const firstUser = messages.findIndex((m: ChatMessage) => m.role === 'user');
-    return firstUser === -1 ? [] : messages.slice(firstUser);
+    const visible = visibleChatMessages(messages);
+    const firstUser = visible.findIndex((m: ChatMessage) => m.role === 'user');
+    return firstUser === -1 ? [] : visible.slice(firstUser);
   }, [messages]);
 
   if (loading) {

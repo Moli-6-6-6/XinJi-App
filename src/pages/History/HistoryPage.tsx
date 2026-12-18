@@ -44,7 +44,16 @@ const HistoryPage: React.FC = () => {
       try {
         const raw = localStorage.getItem(HISTORY_KEY);
         const list: ChatHistoryItem[] = raw ? JSON.parse(raw) : [];
-        setConversations(list);
+        setConversations(
+          list.map((item) => ({
+            ...item,
+            lastMessage:
+              String(item.lastMessage || '').includes('【前情提要】') ||
+              /^【(记忆摘要|对话摘要|聊天摘要)】/.test(String(item.lastMessage || '').trim())
+                ? ''
+                : item.lastMessage,
+          })),
+        );
       } catch (err) {
         toast.error(extractErrorMessage(err));
       } finally {

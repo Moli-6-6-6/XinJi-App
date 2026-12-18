@@ -59,6 +59,8 @@ export interface ChatMessage {
   conversationId: string;
   role: 'user' | 'assistant' | 'system';
   content: string;
+  /** 本轮真正发给模型的用户文本（含篇幅指令）；只用于重放请求前缀，不用于展示。 */
+  apiContent?: string;
   createdAt: string;
 }
 

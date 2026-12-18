@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
@@ -22,6 +24,19 @@
             </intent-filter>
         </activity>
 
+        <!-- 前台常驻服务：常驻通知“心迹收款监控运行中”，START_STICKY 被系统杀掉后尽量重启 -->
+        <service
+            android:name=".MonitorForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:label="心迹收款监控常驻服务"
+            android:stopWithTask="false">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="payment_arrival_notification_monitor" />
+        </service>
+
+        <!-- 通知监听服务：监听微信 / 支付宝收款通知 -->
         <service
             android:name=".PayNotificationService"
             android:exported="true"

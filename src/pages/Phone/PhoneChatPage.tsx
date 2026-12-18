@@ -84,6 +84,18 @@ function parseLink(content: string): string | null {
 
 const isNotice = (content: string) => content.startsWith(NOTICE_PREFIX);
 
+const isHiddenMemoryMessage = (message: { role: string; content: string }): boolean => {
+  const content = String(message?.content || '').trim();
+  return (
+    message?.role === 'system' ||
+    content.includes('【前情提要】') ||
+    /^【(记忆摘要|对话摘要|聊天摘要)】/.test(content)
+  );
+};
+
+const visiblePhoneMessages = (list: PhoneMessage[]): PhoneMessage[] =>
+  list.filter((message) => !isHiddenMemoryMessage(message));
+
 /** 角色转账：[gift]id|amount|expiresAt（expiresAt 仅节日转账有值） */
 function parseGift(content: string): { id: string; amount: number; expiresAt?: string } | null {
   if (!content.startsWith(GIFT_PREFIX)) return null;
@@ -260,7 +272,7 @@ export default function PhoneChatPage() {
         });
         if (res.ok) {
           const data = await res.json().catch(() => ({}));
-          loaded = Array.isArray(data.messages) ? data.messages : [];
+          loaded = visiblePhoneMessages(Array.isArray(data.messages) ? data.messages : []);
           if (!cancelled) setMessages(loaded);
           const todayCount = Number(data?.todayCount || 0);
           const dailyLimit = Number(data?.dailyLimit || PHONE_DAILY_MESSAGE_LIMIT);
@@ -322,6 +334,7 @@ export default function PhoneChatPage() {
   void nowTick; // 仅用于触发重渲染
 
   const saveMessages = async (list: PhoneMessage[]) => {
+    const visible = visiblePhoneMessages(list);
     try {
       const res = await fetch(`/api/chats/${encodeURIComponent(String(characterId))}`, {
         method: 'POST',
@@ -333,7 +346,7 @@ export default function PhoneChatPage() {
           portraitUrl: characterRef.current?.portraitUrl || characterRef.current?.imageUrl || '',
           gradientFrom: characterRef.current?.gradientFrom || '',
           gradientTo: characterRef.current?.gradientTo || '',
-          messages: list.map((m) => ({
+          messages: visible.map((m) => ({
             id: m.id,
             role: m.role,
             content: m.content,
@@ -866,8 +879,13 @@ export default function PhoneChatPage() {
   const name = character?.name || '对方';
   const avatar = String(character?.portraitUrl || character?.imageUrl || '');
   const userAvatar = String(user?.avatarUrl || '');
+  const visibleMessageEntries = messages
+    .map((message, index) => ({ message, index }))
+    .filter(({ message }) => !isHiddenMemoryMessage(message));
   const searchResults = keyword.trim()
-    ? messages.filter((m) => !isNotice(m.content) && toReadable(m.content).includes(keyword.trim()))
+    ? visiblePhoneMessages(messages).filter(
+        (m) => !isNotice(m.content) && toReadable(m.content).includes(keyword.trim()),
+      )
     : [];
 
   return (
@@ -922,13 +940,13 @@ export default function PhoneChatPage() {
         className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-4"
         onClick={() => setShowActions(false)}
       >
-        {messages.length === 0 && !loading && (
+        {visibleMessageEntries.length === 0 && !loading && (
           <p className="mt-6 text-center text-xs text-gray-400">
             你已添加了 {name}，开始聊天吧
           </p>
         )}
-        {messages.map((m, i) => {
-          const prev = messages[i - 1];
+        {visibleMessageEntries.map(({ message: m, index: originalIndex }, i) => {
+          const prev = visibleMessageEntries[i - 1]?.message;
           const showTime =
             !prev ||
             new Date(m.createdAt).getTime() - new Date(prev.createdAt).getTime() > TIME_GAP_MS;
@@ -953,13 +971,13 @@ export default function PhoneChatPage() {
               ) : (
                 <div
                   className={`chat-bubble touch-auto flex select-none [-webkit-touch-callout:none] ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
-                  onTouchStart={() => startLongPress(m, i)}
+                  onTouchStart={() => startLongPress(m, originalIndex)}
                   onTouchEnd={cancelLongPress}
                   onTouchMove={cancelLongPress}
                   onTouchCancel={cancelLongPress}
                   onContextMenu={(e) => {
                     e.preventDefault();
-                    setActionTarget({ message: m, index: i });
+                    setActionTarget({ message: m, index: originalIndex });
                   }}
                 >
                   {m.role === 'assistant' && (

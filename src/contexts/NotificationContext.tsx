@@ -76,7 +76,7 @@ export const NotificationProvider = ({ children }: { children: ReactNode }) => {
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data?.message || '加载后台待处理数量失败');
     const counts = {
-      orders: Number(data?.pendingOrders ?? data?.awaitingReview ?? 0),
+      orders: Number(data?.awaitingReview ?? data?.pendingOrders ?? 0),
       feedbacks: Number(data?.pendingFeedbacks ?? 0),
     };
     setAdminPendingCounts(counts);

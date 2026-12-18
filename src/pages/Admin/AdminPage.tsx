@@ -390,7 +390,7 @@ const AdminPage: React.FC = () => {
 
   // ---- 充值订单（服务端）----
   const [adminOrders, setAdminOrders] = useState<any[]>([]);
-  const [orderTab, setOrderTab] = useState<'pending' | 'all'>('pending');
+  const [orderTab, setOrderTab] = useState<'pending' | 'unpaid' | 'paid'>('pending');
   const [orderKeyword, setOrderKeyword] = useState('');
   const [ordersLoading, setOrdersLoading] = useState(false);
   const [orderActing, setOrderActing] = useState<string | null>(null);
@@ -402,7 +402,7 @@ const AdminPage: React.FC = () => {
     setOrdersLoading(true);
     try {
       const qs = new URLSearchParams();
-      qs.set('status', orderTab === 'pending' ? 'pending' : 'all');
+      qs.set('status', orderTab);
       if (orderKeyword.trim()) qs.set('keyword', orderKeyword.trim());
       const res = await fetch(`/api/admin/orders?${qs.toString()}`, { credentials: 'same-origin' });
       const data = await res.json().catch(() => ({}));
@@ -3764,15 +3764,17 @@ const AdminPage: React.FC = () => {
   };
 
   const renderRecharge = () => {
-    const tabs: { key: 'pending' | 'all'; label: string }[] = [
+    const tabs: { key: 'pending' | 'unpaid' | 'paid'; label: string }[] = [
       { key: 'pending', label: '待确认' },
-      { key: 'all', label: '全部记录' },
+      { key: 'unpaid', label: '未支付' },
+      { key: 'paid', label: '已支付' },
     ];
     const statusLabel: Record<string, string> = {
       pending: '待确认',
       manual_review: '待人工审核',
       paid: '已到账',
       expired: '已过期',
+      cancelled: '已取消',
       rejected: '已驳回',
       revoked: '已撤销',
     };
