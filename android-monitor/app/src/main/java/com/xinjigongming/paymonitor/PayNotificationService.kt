@@ -3,13 +3,9 @@ package com.xinjigongming.paymonitor
 import android.content.ComponentName
 import android.net.ConnectivityManager
 import android.net.Network
-import android.net.wifi.WifiManager
-import android.os.PowerManager
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.Executors
 
 class PayNotificationService : NotificationListenerService() {
@@ -21,18 +17,20 @@ class PayNotificationService : NotificationListenerService() {
         super.onCreate()
         MonitorStore.addLog(this, LOG_CHANNEL, 0, "监听服务已创建，启动前台常驻服务")
         MonitorForegroundService.ensureRunning(this)
+        KeepAliveJobService.schedule(this)
         registerNetworkCallback()
     }
 
     override fun onListenerConnected() {
         super.onListenerConnected()
-        MonitorStore.addLog(this, LOG_CHANNEL, 0, "监听服务已连接/重连，检查回调配置与待重试队列")
+        MonitorStore.addLog(this, LOG_CHANNEL, 0, "监听服务已连接/重连，检查回调配置与待补发队列")
         MonitorForegroundService.ensureRunning(this)
+        KeepAliveJobService.schedule(this)
         val endpoint = MonitorStore.getUrl(this)
         if (!endpoint.startsWith("https://") || MonitorStore.getSecret(this).isEmpty()) {
             MonitorStore.addLog(this, LOG_CHANNEL, 0, "回调地址或密钥未配置，请先在 App 内保存配置")
         }
-        executor.execute { retryPending() }
+        executor.execute { PayReporter.retryPending(this) }
     }
 
     override fun onListenerDisconnected() {
@@ -94,8 +92,9 @@ class PayNotificationService : NotificationListenerService() {
             .put("raw", raw)
             .put("ts", System.currentTimeMillis())
         executor.execute {
-            retryPending()
-            sendOrQueue(payload)
+            // 先把之前积压的补发掉，再发这一笔
+            PayReporter.retryPending(this)
+            PayReporter.sendOrQueue(this, payload)
         }
     }
 
@@ -144,167 +143,6 @@ class PayNotificationService : NotificationListenerService() {
         return true
     }
 
-    private fun sendOrQueue(payload: JSONObject) {
-        val channel = payload.optString("channel")
-        val amount = payload.optInt("amount")
-        val result = postWithWakeLock(payload)
-        when {
-            result.success -> MonitorStore.addLog(this, channel, amount, "${result.message}，上报成功")
-            !result.retryable -> MonitorStore.addLog(
-                this,
-                channel,
-                amount,
-                "${result.message}，${result.hint}，停止重试"
-            )
-            else -> {
-                enqueue(payload, 1)
-                MonitorStore.addLog(
-                    this,
-                    channel,
-                    amount,
-                    "${result.message}，等待重试（1/$MAX_ATTEMPTS）"
-                )
-            }
-        }
-    }
-
-    private fun retryPending() {
-        val pending = MonitorStore.getPendingPosts(this)
-        if (pending.isEmpty()) return
-        val remaining = mutableListOf<PendingPost>()
-        for (item in pending) {
-            if (item.attempts >= MAX_ATTEMPTS) continue
-            val channel = item.payload.optString("channel")
-            val amount = item.payload.optInt("amount")
-            val result = postWithWakeLock(item.payload)
-            val attempts = item.attempts + 1
-            when {
-                result.success -> MonitorStore.addLog(
-                    this,
-                    channel,
-                    amount,
-                    "${result.message}，重试成功（$attempts/$MAX_ATTEMPTS）"
-                )
-                !result.retryable -> MonitorStore.addLog(
-                    this,
-                    channel,
-                    amount,
-                    "${result.message}，${result.hint}，放弃重试"
-                )
-                attempts < MAX_ATTEMPTS -> {
-                    remaining.add(PendingPost(item.payload, attempts))
-                    MonitorStore.addLog(
-                        this,
-                        channel,
-                        amount,
-                        "${result.message}，稍后继续重试（$attempts/$MAX_ATTEMPTS）"
-                    )
-                }
-                else -> MonitorStore.addLog(
-                    this,
-                    channel,
-                    amount,
-                    "${result.message}，已达最大重试次数（$attempts/$MAX_ATTEMPTS）"
-                )
-            }
-        }
-        MonitorStore.savePendingPosts(this, remaining)
-    }
-
-    private fun enqueue(payload: JSONObject, attempts: Int) {
-        if (attempts < MAX_ATTEMPTS) MonitorStore.enqueue(this, payload, attempts)
-    }
-
-    /** 回调前申请短时 WakeLock，保证息屏 / CPU 休眠时网络请求能完成；finally 中一定释放。 */
-    private fun postWithWakeLock(payload: JSONObject): PostResult {
-        val powerManager = getSystemService(PowerManager::class.java)
-        var wakeLock: PowerManager.WakeLock? = null
-        var wifiLock: WifiManager.WifiLock? = null
-        try {
-            try {
-                wakeLock = powerManager?.newWakeLock(
-                    PowerManager.PARTIAL_WAKE_LOCK,
-                    "$packageName:pay-notify"
-                )?.apply {
-                    setReferenceCounted(false)
-                    acquire(WAKE_LOCK_TIMEOUT_MS)
-                }
-                if (wakeLock?.isHeld == true) {
-                    MonitorStore.addLog(this, LOG_CHANNEL, 0, "已申请 WakeLock（${WAKE_LOCK_TIMEOUT_MS / 1000} 秒）保障回调")
-                } else {
-                    wakeLock = null
-                }
-            } catch (_: Exception) {
-                wakeLock = null
-            }
-
-            try {
-                wifiLock = getSystemService(WifiManager::class.java)
-                    ?.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "$packageName:wifi")
-                    ?.apply {
-                        setReferenceCounted(false)
-                        acquire()
-                    }
-            } catch (_: Exception) {
-                wifiLock = null
-            }
-
-            return post(payload)
-        } finally {
-            try {
-                if (wifiLock?.isHeld == true) wifiLock.release()
-            } catch (_: Exception) {
-            }
-            try {
-                if (wakeLock?.isHeld == true) {
-                    wakeLock.release()
-                    MonitorStore.addLog(this, LOG_CHANNEL, 0, "已释放 WakeLock")
-                }
-            } catch (_: Exception) {
-            }
-        }
-    }
-
-    private fun post(payload: JSONObject): PostResult {
-        val endpoint = MonitorStore.getUrl(this)
-        val secret = MonitorStore.getSecret(this)
-        if (!endpoint.startsWith("https://") || secret.isEmpty()) {
-            return PostResult(false, "回调地址或密钥未配置", false, "请先在 App 内保存回调配置")
-        }
-        var connection: HttpURLConnection? = null
-        return try {
-            val body = JSONObject(payload.toString()).put("secret", secret)
-            val bytes = body.toString().toByteArray(Charsets.UTF_8)
-            connection = URL(endpoint).openConnection() as HttpURLConnection
-            connection.requestMethod = "POST"
-            connection.connectTimeout = 10_000
-            connection.readTimeout = 10_000
-            connection.doOutput = true
-            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            connection.setRequestProperty("Accept", "application/json")
-            connection.setFixedLengthStreamingMode(bytes.size)
-            connection.outputStream.use { it.write(bytes) }
-            val code = connection.responseCode
-            when {
-                code in 200..299 -> PostResult(true, "HTTP $code", true, "")
-                // 400：后端无匹配待支付订单，多为误通知 / 订单不存在 / 已过期，不再死循环重试
-                code == 400 -> PostResult(
-                    false,
-                    "HTTP 400",
-                    false,
-                    "后端无匹配待支付订单（可能为误通知/订单不存在/已过期）"
-                )
-                code == 429 || code >= 500 -> PostResult(false, "HTTP $code", true, "服务端异常")
-                code in 400..499 -> PostResult(false, "HTTP $code", false, "请求被后端拒绝")
-                else -> PostResult(false, "HTTP $code", true, "未知响应")
-            }
-        } catch (e: Exception) {
-            PostResult(false, "网络错误：${e.javaClass.simpleName}", true, "网络异常")
-        } finally {
-            connection?.disconnect()
-        }
-    }
-
     private fun registerNetworkCallback() {
         try {
             val callback = object : ConnectivityManager.NetworkCallback() {
@@ -314,9 +152,9 @@ class PayNotificationService : NotificationListenerService() {
                             this@PayNotificationService,
                             LOG_CHANNEL,
                             0,
-                            "网络已恢复，检查待重试队列"
+                            "网络已恢复，检查待补发队列"
                         )
-                        executor.execute { retryPending() }
+                        executor.execute { PayReporter.retryPending(this@PayNotificationService) }
                     }
                 }
             }
@@ -326,19 +164,10 @@ class PayNotificationService : NotificationListenerService() {
         }
     }
 
-    data class PostResult(
-        val success: Boolean,
-        val message: String,
-        val retryable: Boolean,
-        val hint: String
-    )
-
     companion object {
         private const val WECHAT_PACKAGE = "com.tencent.mm"
         private const val ALIPAY_PACKAGE = "com.eg.android.AlipayGphone"
         private const val LOG_CHANNEL = "系统"
         private const val DEDUPE_WINDOW_MS = 10_000L
-        private const val WAKE_LOCK_TIMEOUT_MS = 25_000L
-        private const val MAX_ATTEMPTS = 3
     }
 }

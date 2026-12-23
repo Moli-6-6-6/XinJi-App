@@ -20,15 +20,25 @@ class MonitorForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         startAsForeground()
+        KeepAliveJobService.schedule(this)
         MonitorStore.addLog(this, LOG_CHANNEL, 0, "前台常驻服务已启动")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startAsForeground()
+        KeepAliveJobService.schedule(this)
         return START_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    /** 用户从最近任务里划掉 App 时，尽量把自己重新拉起来，避免监听整体消失。 */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        MonitorStore.addLog(this, LOG_CHANNEL, 0, "任务被划掉，尝试重新拉起监听服务")
+        ensureRunning(this)
+        KeepAliveJobService.schedule(this)
+        super.onTaskRemoved(rootIntent)
+    }
 
     override fun onDestroy() {
         MonitorStore.addLog(this, LOG_CHANNEL, 0, "前台常驻服务被销毁，等待系统重启")

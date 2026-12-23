@@ -4,13 +4,17 @@ import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.text.InputType
 import android.view.ViewGroup
@@ -21,10 +25,15 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : Activity() {
     private lateinit var statusView: TextView
     private lateinit var urlStatusView: TextView
+    private lateinit var keepAliveView: TextView
+    private lateinit var logTitleView: TextView
     private lateinit var logView: TextView
     private lateinit var urlInput: EditText
     private lateinit var secretInput: EditText
@@ -54,9 +63,14 @@ class MainActivity : Activity() {
 
         statusView = text("", 16f, true)
         content.addView(statusView)
+        keepAliveView = text("", 12f).apply {
+            setTextColor(Color.DKGRAY)
+            setPadding(0, dp(6), 0, 6)
+        }
+        content.addView(keepAliveView)
         urlStatusView = text("", 12f).apply {
             setTextColor(Color.DKGRAY)
-            setPadding(0, dp(8), 0, dp(20))
+            setPadding(0, 0, 0, dp(20))
         }
         content.addView(urlStatusView)
 
@@ -84,6 +98,9 @@ class MainActivity : Activity() {
         content.addView(button("打开通知使用权") {
             openSettings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
         })
+        content.addView(button("一键关闭电池优化（推荐）") {
+            requestIgnoreBatteryOptimizations()
+        })
         content.addView(button("打开电池优化设置") {
             openSettings(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
         })
@@ -94,12 +111,23 @@ class MainActivity : Activity() {
             testParser()
         })
 
-        content.addView(text("最近 20 条捕获日志", 16f, true).apply {
+        logTitleView = text("捕获日志", 16f, true).apply {
             setPadding(0, dp(22), 0, dp(8))
+        }
+        content.addView(logTitleView)
+        content.addView(button("导出日志（txt）") {
+            exportLogs()
+        })
+        content.addView(button("复制全部日志") {
+            copyLogs()
+        })
+        content.addView(button("清空日志") {
+            confirmClearLogs()
         })
         logView = text("暂无捕获日志", 12f).apply {
             setTextColor(Color.DKGRAY)
             setLineSpacing(0f, 1.25f)
+            setPadding(0, dp(10), 0, 0)
         }
         content.addView(logView)
 
@@ -111,6 +139,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         MonitorForegroundService.ensureRunning(this)
+        KeepAliveJobService.schedule(this)
         refreshPage()
         handler.removeCallbacks(refreshTask)
         handler.postDelayed(refreshTask, 2000)
@@ -121,16 +150,41 @@ class MainActivity : Activity() {
         super.onPause()
     }
 
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_EXPORT || resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        try {
+            val text = MonitorStore.exportText(this)
+            contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+            Toast.makeText(this, "日志已导出", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "导出失败：${e.javaClass.simpleName}，可改用「复制全部日志」", Toast.LENGTH_LONG).show()
+        }
+    }
+
     private fun refreshPage() {
         val enabled = isNotificationListenerEnabled()
         statusView.text = if (enabled) "通知监听服务：已开启" else "通知监听服务：未开启"
         statusView.setTextColor(if (enabled) Color.rgb(0, 140, 80) else Color.rgb(210, 45, 45))
+
+        val batteryOk = isIgnoringBatteryOptimizations()
+        keepAliveView.text = StringBuilder()
+            .append(if (batteryOk) "电池优化：已加入白名单" else "电池优化：未加入白名单（系统可能杀后台）")
+            .append(" · 待补发：")
+            .append(MonitorStore.pendingCount(this))
+            .append(" 条")
+            .toString()
+        keepAliveView.setTextColor(if (batteryOk) Color.DKGRAY else Color.rgb(190, 100, 0))
+
         urlStatusView.text = "当前回调：${MonitorStore.getUrl(this)}"
+
         val logs = MonitorStore.getLogs(this)
+        logTitleView.text = "捕获日志（展示最新 ${minOf(logs.size, UI_LOG_LIMIT)} 条 / 本地共 ${logs.size} 条，最多保存 ${MonitorStore.MAX_LOGS} 条）"
         logView.text = if (logs.isEmpty()) {
             "暂无捕获日志"
         } else {
-            logs.joinToString("\n\n") { item ->
+            logs.take(UI_LOG_LIMIT).joinToString("\n\n") { item ->
                 val channel = when (item.channel) {
                     "wechat" -> "微信"
                     "alipay" -> "支付宝"
@@ -147,6 +201,11 @@ class MainActivity : Activity() {
         return enabled.split(':').any {
             ComponentName.unflattenFromString(it)?.packageName == packageName
         }
+    }
+
+    private fun isIgnoringBatteryOptimizations(): Boolean {
+        val powerManager = getSystemService(PowerManager::class.java) ?: return false
+        return powerManager.isIgnoringBatteryOptimizations(packageName)
     }
 
     private fun saveConfig() {
@@ -178,10 +237,73 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun requestIgnoreBatteryOptimizations() {
+        if (isIgnoringBatteryOptimizations()) {
+            Toast.makeText(this, "已加入电池优化白名单", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            startActivity(
+                Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:$packageName")
+                )
+            )
+        } catch (_: Exception) {
+            // 部分系统（含 ColorOS 老版本）没有这个入口，退回系统电池优化列表
+            openSettings(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+        }
+    }
+
+    private fun exportLogs() {
+        val fileName = "xinji-monitor-logs-" +
+            SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date()) + ".txt"
+        try {
+            startActivityForResult(
+                Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TITLE, fileName)
+                },
+                REQUEST_EXPORT
+            )
+        } catch (_: Exception) {
+            Toast.makeText(this, "当前系统不支持导出文件，可改用「复制全部日志」", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun copyLogs() {
+        try {
+            val clipboard = getSystemService(ClipboardManager::class.java)
+            clipboard?.setPrimaryClip(ClipData.newPlainText("心迹收款监控日志", MonitorStore.exportText(this)))
+            Toast.makeText(this, "日志已复制，可直接粘贴发送", Toast.LENGTH_SHORT).show()
+        } catch (_: Exception) {
+            Toast.makeText(this, "复制失败", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun confirmClearLogs() {
+        AlertDialog.Builder(this)
+            .setTitle("清空日志")
+            .setMessage("将删除本地全部捕获日志（不影响待补发队列），确定吗？")
+            .setPositiveButton("清空") { _, _ ->
+                MonitorStore.clearLogs(this)
+                refreshPage()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
     private fun showAutoStartHelp() {
         AlertDialog.Builder(this)
             .setTitle("保活设置建议")
-            .setMessage("请在系统设置的应用管理中允许本应用自启动、后台运行，并将电池策略设为“不限制”。小米、华为、OPPO、vivo 等系统还需在后台管理中锁定本应用。设置后请重新打开微信或支付宝测试收款通知。")
+            .setMessage(
+                "1. 允许自启动：设置 → 应用管理 → 本应用 → 允许自启动 / 关联启动\n" +
+                    "2. 电池策略设为「不限制」：可点上面的「一键关闭电池优化」\n" +
+                    "3. 最近任务里把本应用锁定（OPPO / vivo / 小米的后台锁定）\n" +
+                    "4. 通知使用权必须保持开启\n\n" +
+                    "设置完成后打开一次微信或支付宝收款测试，日志里应出现「上报成功」。"
+            )
             .setPositiveButton("知道了", null)
             .show()
     }
@@ -246,4 +368,10 @@ class MainActivity : Activity() {
         }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    companion object {
+        /** 界面只渲染最新这么多条，避免 500 条 × 每 2 秒刷新卡顿；完整日志走导出。 */
+        private const val UI_LOG_LIMIT = 60
+        private const val REQUEST_EXPORT = 2001
+    }
 }
