@@ -1,6 +1,7 @@
 package com.xinjigongming.paymonitor
 
 import android.content.ComponentName
+import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Handler
@@ -249,7 +250,9 @@ class PayNotificationService : NotificationListenerService() {
                 return
             }
             try {
-                requestRebind(ComponentName(context, PayNotificationService::class.java))
+                NotificationListenerService.requestRebind(
+                    ComponentName(context, PayNotificationService::class.java)
+                )
             } catch (_: Exception) {
             }
         }
