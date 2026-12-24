@@ -95,6 +95,9 @@ class MainActivity : Activity() {
         content.addView(button("保存配置") {
             saveConfig()
         })
+        content.addView(button("一键关闭电池优化（推荐）") {
+            requestIgnoreBatteryOptimizations()
+        })
         content.addView(button("打开通知使用权") {
             openSettings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
         })
@@ -140,6 +143,8 @@ class MainActivity : Activity() {
         super.onResume()
         MonitorForegroundService.ensureRunning(this)
         KeepAliveJobService.schedule(this)
+        // 切回前台时立刻补扫一次通知栏，避免冻结期间漏掉的收款要等到下次巡检
+        PayNotificationService.requestScan("切回前台")
         refreshPage()
         handler.removeCallbacks(refreshTask)
         handler.postDelayed(refreshTask, 2000)
@@ -227,6 +232,29 @@ class MainActivity : Activity() {
         MonitorStore.saveConfig(this, url, secret)
         refreshPage()
         Toast.makeText(this, "配置已保存", Toast.LENGTH_SHORT).show()
+    }
+
+    /** 直接申请忽略电池优化：这是防止后台被系统冻结、收款通知收不到的关键一步 */
+    private fun requestIgnoreBatteryOptimizations() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            Toast.makeText(this, "当前系统无需设置", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val powerManager = getSystemService(PowerManager::class.java)
+        if (powerManager?.isIgnoringBatteryOptimizations(packageName) == true) {
+            Toast.makeText(this, "已关闭电池优化", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            startActivity(
+                Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:$packageName")
+                )
+            )
+        } catch (_: Exception) {
+            openSettings(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+        }
     }
 
     private fun openSettings(action: String) {

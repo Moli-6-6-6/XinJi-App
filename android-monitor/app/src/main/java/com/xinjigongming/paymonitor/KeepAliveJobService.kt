@@ -21,6 +21,8 @@ class KeepAliveJobService : JobService() {
         MonitorForegroundService.ensureRunning(context)
         worker.execute {
             try {
+                // 巡检时顺手补扫通知栏：监听还活着直接扫，已断开则请求系统重新绑定
+                PayNotificationService.inspectNow(context, "15 分钟巡检")
                 PayReporter.retryPending(context)
             } catch (_: Exception) {
             }

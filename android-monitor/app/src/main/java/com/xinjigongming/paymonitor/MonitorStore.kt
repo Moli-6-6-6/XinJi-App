@@ -33,7 +33,6 @@ object MonitorStore {
     private const val PREFS = "pay_monitor"
     private const val KEY_URL = "notify_url"
     private const val KEY_SECRET = "notify_secret"
-
     // 旧版本把日志 / 队列存在 SharedPreferences 里，首次读取时自动迁移到文件
     private const val LEGACY_KEY_LOGS = "capture_logs"
     private const val LEGACY_KEY_PENDING = "pending_posts"
@@ -41,6 +40,9 @@ object MonitorStore {
     private const val LOG_FILE = "capture_logs.json"
     private const val PENDING_FILE = "pending_posts.json"
     private const val TIME_PATTERN = "MM-dd HH:mm:ss"
+
+    // 巡检补扫去重：记住已补发过的通知（key + postTime），避免同一条通知反复上报
+    private const val KEY_SCANNED = "scanned_keys"
 
     /** 同一句系统日志在这段时间内重复出现时，只更新时间不新增条目。 */
     private const val MERGE_WINDOW_MS = 60_000L
@@ -193,6 +195,44 @@ object MonitorStore {
 
     @Synchronized
     fun pendingCount(context: Context): Int = getPendingPosts(context).size
+
+    /**
+     * 巡检补扫用的持久化去重：同一条通知（key + postTime）只补发一次，
+     * 避免每 15 分钟巡检把通知栏里同一条老收款重复上报。
+     */
+    @Synchronized
+    fun markScannedIfNew(context: Context, key: String, ttlMs: Long): Boolean {
+        val now = System.currentTimeMillis()
+        val old = readPrefsArray(context, KEY_SCANNED)
+        var seen = false
+        val kept = JSONArray()
+        for (i in 0 until old.length()) {
+            val item = old.optJSONObject(i) ?: continue
+            if (now - item.optLong("time", 0L) > ttlMs) continue
+            if (item.optString("key") == key) seen = true
+            kept.put(item)
+        }
+        if (!seen) {
+            kept.put(JSONObject().put("key", key).put("time", now))
+        }
+        val capped = JSONArray()
+        val start = maxOf(0, kept.length() - 200)
+        for (i in start until kept.length()) {
+            capped.put(kept.getJSONObject(i))
+        }
+        prefs(context).edit().putString(KEY_SCANNED, capped.toString()).apply()
+        return !seen
+    }
+
+    private fun readPrefsArray(context: Context, key: String): JSONArray {
+        val raw = prefs(context).getString(key, null)
+        if (raw.isNullOrEmpty()) return JSONArray()
+        return try {
+            JSONArray(raw)
+        } catch (_: Exception) {
+            JSONArray()
+        }
+    }
 
     private fun trim(array: JSONArray, limit: Int): JSONArray {
         if (array.length() <= limit) return array
